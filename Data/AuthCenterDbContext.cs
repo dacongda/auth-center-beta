@@ -151,6 +151,7 @@ namespace AuthCenter.Data
                             Id = 0,
                             Name = "built-in",
                             DisplayName = "Built-in Group",
+                            DisableSignup = true,
                             DefaultRoles = ["admin"],
                             ParentChain = "built-in"
                         });
