@@ -16,6 +16,8 @@
 
 HuiPass 集中管理用户身份、单点登录（SSO）和客户端应用接入。它支持 **OAuth 2.0**、**OpenID Connect（OIDC）**、**SAML 2.0** 和 **CAS**，并可作为联邦代理接入外部身份源。
 
+按角色查阅：[系统使用指南](./docs/system-guide.md) · [SSH 公钥接口](./docs/ssh-public-keys.md) · [登录页配置](./web/docs/login-config.md)。
+
 ## 系统架构
 
 ![HuiPass 系统架构图](./docs/architecture.svg)
@@ -31,6 +33,7 @@ HuiPass 集中管理用户身份、单点登录（SSO）和客户端应用接入
   - **CAS**：支持 CAS 1.0 / 2.0 / 3.0 票据校验、代理票据（Proxy）与 SAML 校验。
 - **身份验证与安全**
   - 支持密码（BCrypt）、邮箱/短信验证码，以及 FIDO2 / WebAuthn 通行密钥（Passkey）登录。
+  - 账户中心支持导入和删除多把 SSH 公钥；群组可控制应用是按用户读取，还是批量读取本组公钥。详见 [SSH 公钥接口](./docs/ssh-public-keys.md)。
   - 可按应用配置登录方式。用户可启用 TOTP、邮箱或短信多因素认证（MFA），并使用一次性恢复代码。
   - 内置登录与验证接口限流、密码/MFA/权限变更后的会话失效机制（SecurityStamp），以及会话查看与令牌撤销。
 - **应用、群组与用户管理**
@@ -94,7 +97,7 @@ docker compose ps
 
 使用管理员账号登录控制台后，新建或编辑应用并确认以下配置：
 
-- **Client ID**（也是 SAML / CAS 路由标识）和 **Client Secret**（仅供服务端进行 OAuth / OIDC 令牌交换与校验）
+- **Client ID**（也是 SAML / CAS 路由标识）和 **Client Secret**（仅在应用服务端使用，用于令牌交换、校验及授权范围内的 SSH 公钥读取）
 - **允许的回调地址**（OAuth `redirect_uri`、SAML ACS 与 CAS `service` 均按登记地址校验）
 - **允许登录的群组**、**作用域（Scopes）**与**签名证书**
 - **登录方式及外部身份源**（可选）

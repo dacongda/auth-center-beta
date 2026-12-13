@@ -16,6 +16,8 @@
 
 HuiPass manages user identities, single sign-on (SSO), and client applications in one place. It supports **OAuth 2.0**, **OpenID Connect (OIDC)**, **SAML 2.0**, and **CAS**, and can also act as a federation broker to external identity providers.
 
+Guides (Chinese): [Using HuiPass by role](./docs/system-guide.md) · [SSH public key API](./docs/ssh-public-keys.md) · [Login page configuration](./web/docs/login-config.md).
+
 ## Architecture
 
 ![HuiPass system architecture diagram](./docs/architecture.svg)
@@ -31,6 +33,7 @@ A single ASP.NET Core 10 service hosts the Vue 3 login pages, admin console, and
   - **CAS**: CAS 1.0 / 2.0 / 3.0 ticket validation, proxy tickets, and SAML validation.
 - **Authentication & Account Security**
   - Password login (BCrypt), email/SMS verification code login, and passwordless FIDO2 / WebAuthn passkeys.
+  - Users can import multiple SSH public keys. Authorized applications can read keys for a specified user, or list a group's keys when its administrator enables bulk sharing. See the [SSH public key API](./docs/ssh-public-keys.md).
   - Login methods are configured per application. Users can enable multi-factor authentication (MFA) via TOTP, email, or SMS and use one-time recovery codes.
   - Built-in rate limiting on login and verification endpoints, session invalidation via security stamp on password/MFA/permission changes, session listing, and token revocation.
 - **Application, Group & User Administration**
@@ -94,7 +97,7 @@ Open [http://localhost:8080](http://localhost:8080) and sign in with the seeded 
 
 Sign in to the admin console and create or edit an application with:
 
-- **Client ID** (also used for SAML/CAS routing) and **Client Secret** (only for server-side OAuth/OIDC token exchange and introspection)
+- **Client ID** (also used for SAML/CAS routing) and **Client Secret** (server-side only, for token exchange, introspection, and authorized SSH public key reads)
 - **Allowed redirect URIs** (validated against exact registered URIs for OAuth `redirect_uri`, SAML ACS, and CAS `service`)
 - **Authorized groups**, **scopes**, and **signing certificate**
 - **Login methods and external IdPs** (optional)
