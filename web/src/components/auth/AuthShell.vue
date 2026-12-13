@@ -375,6 +375,19 @@ const widgetsClass = computed(() => `auth-shell__widgets--${props.config.widgets
   padding: 48px 6vw;
 }
 
+/* 自动双栏作为一组居中，宽屏的多余空间留在两侧，而不是留在 Logo 和表单之间。 */
+.auth-shell:not(.auth-shell--aside-fixed, .auth-shell--aside-hidden) {
+  .auth-shell__body {
+    justify-content: center;
+  }
+
+  .auth-shell__aside {
+    flex: 0 1 clamp(320px, 27%, 392px);
+    min-width: 0;
+    padding-inline: 24px;
+  }
+}
+
 .auth-shell--aside-fixed .auth-shell__aside {
   width: var(--login-aside-width);
   flex: 0 0 auto;
