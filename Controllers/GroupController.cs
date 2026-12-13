@@ -167,38 +167,51 @@ namespace AuthCenter.Controllers
 
         [HttpGet("getGroupWithApplication", Name = "GetGroupWithApplication")]
         [AllowAnonymous]
-        public JSONResult GetGroupWithApplication(string groupName, string? clientId, int? applicationId)
+        public JSONResult GetGroupWithApplication(string? groupName, string? clientId, int? applicationId)
         {
-            Application? application = null;
+            var groups = _authCenterDbContext.Group.AsNoTracking();
+            var applications = _authCenterDbContext.Application.AsNoTracking();
             if (clientId != null)
             {
-                var resolved = LoginApplicationRoute.Resolve(_authCenterDbContext.Application.AsNoTracking(),
-                    _authCenterDbContext.Group.AsNoTracking(), clientId);
-                if (resolved.App is null) return JSONResult.ResponseError("应用不存在");
-                groupName = resolved.GroupName ?? groupName;
-                application = resolved.App;
+                var (client, routeGroup) = LoginApplicationRoute.Resolve(applications, groups, clientId);
+                if (client is null) return JSONResult.ResponseError("应用不存在");
+
+                var allowed = LoginApplicationRoute.AllowedGroups(groups, client.GroupIds).ToList();
+                if (allowed.Count == 0) return JSONResult.ResponseError("该应用没有可登录的顶级组织，请联系管理员");
+                var requested = routeGroup ?? groupName;
+                var selected = LoginApplicationRoute.SelectGroup(allowed, requested);
+                if (requested != null && selected is null) return JSONResult.ResponseError("组织不在应用许可列表内或未配置默认应用");
+
+                // A client with several organizations can render its own branding before the user chooses.
+                // Do not return the directory, roles, or other organizations' application settings.
+                return JSONResult.ResponseOk(new
+                {
+                    Id = selected?.Id,
+                    Name = selected?.Name ?? "",
+                    DisplayName = selected?.DisplayName,
+                    DisableSignup = selected?.DisableSignup,
+                    DefaultApplicationId = selected?.DefaultApplicationId,
+                    DefaultApplication = LoginApplication(client),
+                    LoginGroups = allowed.Select(g => new { g.Name, g.DisplayName })
+                });
             }
 
-            var group = _authCenterDbContext.Group.Where(g => g.Name == groupName).AsNoTracking().FirstOrDefault();
-            if (group == null)
-            {
-                return JSONResult.ResponseError("群组不存在");
-            }
+            groupName ??= "built-in";
+            var group = groups.FirstOrDefault(g => g.Name == groupName);
+            if (group is null) return JSONResult.ResponseError("群组不存在");
+            var application = applications.FirstOrDefault(app => app.Id == (applicationId ?? group.DefaultApplicationId));
+            if (application is null) return JSONResult.ResponseError("应用不存在");
+            group.DefaultApplication = LoginApplication(application);
+            return JSONResult.ResponseOk(group);
+        }
 
-            application ??= _authCenterDbContext.Application.AsNoTracking()
-                .FirstOrDefault(app => app.Id == (applicationId ?? group.DefaultApplicationId));
-
-            group.DefaultApplication = application?.GetMaskedApplication();
-            if (group.DefaultApplication == null)
-            {
-                return JSONResult.ResponseError("应用不存在");
-            }
-
-            var app = group.DefaultApplication;
+        private Application LoginApplication(Application application)
+        {
+            var app = application.GetMaskedApplication();
             var appProviderItems = (from pItem in app.ProviderItems where pItem.Type == "Captcha" || pItem.Type == "Auth" || pItem.Type == "SMS" select pItem.ProviderId).ToList();
             if (appProviderItems.Any())
             {
-                group.DefaultApplication.Providers = [.. _authCenterDbContext.Provider.Where(p => appProviderItems.Contains(p.Id)).Select(p => new Provider{
+                app.Providers = [.. _authCenterDbContext.Provider.Where(p => appProviderItems.Contains(p.Id)).Select(p => new Provider{
                     Id = p.Id,
                     Name = p.Name,
                     DisplayName = p.DisplayName,
@@ -213,7 +226,7 @@ namespace AuthCenter.Controllers
 
             }
 
-            return JSONResult.ResponseOk(group);
+            return app;
         }
 
         [HttpGet(Name = "GetGroup")]

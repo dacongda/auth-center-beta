@@ -5,6 +5,16 @@ namespace AuthCenter.Services;
 /// <summary>Resolve display and metadata routes. Token and login requests always use the exact client ID.</summary>
 public static class LoginApplicationRoute
 {
+    // Use the same root/default-application requirements as AuthController.Login.
+    public static IQueryable<Group> AllowedGroups(IQueryable<Group> groups, int[] groupIds) =>
+        groups.Where(g => g.ParentId == 0 && g.DefaultApplicationId != null && groupIds.Contains(g.Id))
+            .OrderBy(g => g.Name);
+
+    public static Group? SelectGroup(IReadOnlyList<Group> allowed, string? requested) =>
+        requested is null
+            ? (allowed.Count == 1 ? allowed[0] : null)
+            : allowed.FirstOrDefault(g => g.Name == requested);
+
     public static (Application? App, string? GroupName) Resolve(
         IQueryable<Application> applications, IQueryable<Group> groups, string route)
     {

@@ -56,11 +56,13 @@ const enUS: typeof zhCN = {
     forgetPasswordTip: 'Enter the email bound to your account and we will send a reset link',
     login: 'Sign in',
     loginPage: {
+      chooseOrganization: 'Select your organization',
       emailOrPhone: 'Email / phone number',
       groupNoDefaultApplication: 'No default application is configured for this group',
       loadFailed: 'Unable to load sign-in settings',
       noMethods: 'No sign-in methods are available for this application. Contact your administrator.',
       operationCanceled: 'Operation canceled',
+      organization: 'Organization',
       passkeyAccount: 'Username (optional)',
       passkeyHint: 'Leave this blank to choose an account on your device and sign in with a passkey.',
       previewNoSubmit: 'Preview mode: sign-in is not submitted',

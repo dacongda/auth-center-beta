@@ -54,11 +54,13 @@ export default {
     forgetPasswordTip: '输入账号绑定的邮箱，我们会发送重置链接',
     login: '登 录',
     loginPage: {
+      chooseOrganization: '请选择你所属的组织',
       emailOrPhone: '邮箱 / 手机号',
       groupNoDefaultApplication: '当前群组未配置默认应用',
       loadFailed: '无法加载登录设置',
       noMethods: '当前应用没有可用的登录方式，请联系管理员。',
       operationCanceled: '操作已取消',
+      organization: '登录组织',
       passkeyAccount: '用户名（可选）',
       passkeyHint: '留空可在设备上选择账号，使用通行密钥登录。',
       previewNoSubmit: '预览模式，不会提交登录',

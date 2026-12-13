@@ -40,7 +40,7 @@ async function fixture(t) {
   const list = items => ({ items, total: items.length });
   const optionalList = items => url => url.searchParams.has('page') ? list(items) : items;
   const api = {
-    'group/getgroupwithapplication': url => ({ ...groups[0], name: url.searchParams.get('groupName'), defaultApplication: app }),
+    'group/getgroupwithapplication': url => ({ ...groups[0], name: url.searchParams.get('groupName') ?? groups[0].name, defaultApplication: app }),
     'group/getgrouptree': groups, 'user/info': user, 'user/myinfo': user, 'user/list': list([user]),
     'auditlogging/getmysessionlist': sessions, 'auditlogging/getusersessionlist': list(sessions),
     'fido2/getusercredentials': [], 'fido2/getassertionoptions': { options: { challenge: 'AQID' }, optionId: 'fixture' },
@@ -101,6 +101,63 @@ test('Passkey device selection restores the original page, including query and h
   await go('/auth/login/department');
   assert.equal(new URL(page.url()).pathname, '/auth/login/department');
   assert.equal(calls.findLast(c => c.key === 'group/getgroupwithapplication').url.searchParams.get('groupName'), 'department');
+});
+
+test('OIDC discovery uses the only permitted organization instead of requesting built-in', async t => {
+  const { app, api, go, page, calls, usePasskey } = await fixture(t);
+  const org = { name: 'manage', displayName: 'Management' };
+  api['group/getgroupwithapplication'] = { ...org, loginGroups: [org], defaultApplication: app };
+  api['auth/login'] = { code: 'fixture-code' };
+  await page.route(`${origin}/return**`, route => route.fulfill({ body: 'fixture' }));
+  await go(`/auth/login?client_id=${app.clientId}&response_type=code&state=sample&redirect_uri=${encodeURIComponent(origin + '/return')}`);
+  await page.locator('.login__tabs').waitFor();
+  const lookup = calls.find(c => c.key === 'group/getgroupwithapplication');
+  assert.equal(lookup.url.searchParams.get('clientId'), app.clientId);
+  assert.ok(!lookup.url.searchParams.has('groupName'));
+  assert.equal(await page.locator('.login__organization').count(), 0);
+  await usePasskey();
+  await page.waitForURL(url => url.pathname === '/return');
+  assert.equal(calls.find(c => c.key === 'auth/login').body.groupName, 'manage');
+  assert.equal(new URL(page.url()).searchParams.get('state'), 'sample');
+});
+
+test('Multi-organization sign-in requires a choice, resets secrets, and keeps OIDC and MFA context', async t => {
+  const { app, api, go, page, calls, usePasskey, button } = await fixture(t);
+  const loginGroups = [{ name: 'manage', displayName: 'Management' }, { name: 'team-a', displayName: 'Team A' }];
+  api['group/getgroupwithapplication'] = url => ({ name: url.searchParams.get('groupName') ?? '', loginGroups, defaultApplication: app });
+  api['auth/login'] = { requireMfa: true, mfaVerifyId: 'fixture', preferredMfa: 'TOTP', avaliableMfa: ['TOTP'] };
+  await go(`/auth/login?client_id=${app.clientId}&response_type=code&state=sample&code_challenge=fixture`);
+  const selector = page.locator('.login__organization .n-base-selection');
+  await selector.waitFor();
+  assert.equal(await page.locator('.login__form,.login__third-part,.login__links').count(), 0);
+  assert.ok(!calls.some(c => c.key === 'group/getgrouptree' || c.key === 'auth/login'));
+  await selector.click();
+  await page.getByText('Management (manage)', { exact: true }).click();
+  const password = page.locator('.login input[type=password]');
+  await password.fill('fixture');
+  await selector.click();
+  await page.getByText('Team A (team-a)', { exact: true }).click();
+  assert.equal(await password.inputValue(), '');
+  assert.ok(await page.locator('.login__links a[href$="/team-a"]').count() > 0);
+  await usePasskey();
+  await page.waitForURL('**/auth/mfaVerify');
+  const login = calls.find(c => c.key === 'auth/login');
+  assert.equal(login.body.groupName, 'team-a');
+  assert.equal(login.url.searchParams.get('client_id'), app.clientId);
+  assert.equal(login.url.searchParams.get('code_challenge'), 'fixture');
+  await button('返回登录').click();
+  await page.waitForURL(url => url.pathname === '/auth/login/team-a');
+  await selector.getByText('Team A (team-a)', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('state'), 'sample');
+});
+
+test('Explicit unauthorized organization fails without retrying another organization', async t => {
+  const { app, api, page, go, calls } = await fixture(t);
+  api['group/getgroupwithapplication'] = null;
+  await go(`/auth/login/built-in?client_id=${app.clientId}&response_type=code`);
+  await page.locator('.login').getByText('Fixture error', { exact: true }).waitFor();
+  assert.deepEqual(calls.filter(c => c.key === 'group/getgroupwithapplication').map(c => c.url.searchParams.get('groupName')), ['built-in']);
+  assert.equal(await page.locator('.login__form,.login__organization').count(), 0);
 });
 
 test('Explicit Passkey identifiers are not reclassified using their shape', async t => {

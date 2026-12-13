@@ -115,6 +115,8 @@ Sign in to the admin console and create or edit an application with:
 
 > The `refresh_token` grant type and RP-initiated logout are not currently implemented.
 
+At the discovered `/auth/login` endpoint, `client_id` determines which authorized top-level groups have a default application. A single eligible organization is selected automatically; otherwise the user chooses from the available organizations. `/auth/login/{groupName}` preselects an authorized organization and rejects an unauthorized one. There is no need to grant access to `built-in`.
+
 Example authorization request:
 
 ```text

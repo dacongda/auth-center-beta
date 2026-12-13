@@ -82,7 +82,9 @@ namespace AuthCenter.Controllers
 
                 curApplication = await _authCenterDbContext.Application.Include(app => app.Cert)
                     .FirstOrDefaultAsync(app => app.Id == userObj.LoginApplication);
-                if (curApplication is null || !UserInGroup(dbUser!, group)) return JSONResult.ResponseError("应用或用户所属组织已变更");
+                if (curApplication is null || !UserInGroup(dbUser!, group)
+                    || (loginUser.Type != "login" && !curApplication.GroupIds.Contains(group.Id)))
+                    return JSONResult.ResponseError("应用或用户所属组织已变更");
                 var attemptKey = $"HuiPass:MfaAttempts:{HttpContext.Session.Id}:{loginUser.CaptchaId}";
                 var attempt = (long)await redis.ScriptEvaluateAsync(
                     "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],300) end; return n", [attemptKey]);

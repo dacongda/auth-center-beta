@@ -1,5 +1,6 @@
 import type { LoginParams, LoginResult } from '@/api/auth';
-import type { ApplicationDetail, Group } from '@/types/models';
+import type { LoginContext } from '@/api/group';
+import type { ApplicationDetail } from '@/types/models';
 import type { UserInfo } from '@/types/user';
 
 import { ref, watch } from 'vue';
@@ -91,9 +92,9 @@ export const useAuthStore = defineStore('auth', () => {
 
   /** 读取群组 + 默认应用，并应用登录页品牌（登录 / 注册 / 找回密码共用） */
   async function loadGroupApplication(
-    groupName: string,
+    groupName?: string,
     clientId?: null | string,
-  ): Promise<Group | null> {
+  ): Promise<LoginContext | null> {
     const current = ++applicationRequest;
     loginApplication.value = null;
     const group = await getGroupWithApplicationApi({

@@ -79,6 +79,31 @@ public sealed class FrontEndContractTests
         Assert.Null(LoginApplicationRoute.Resolve(apps, groups, "my-client-unknown").App);
     }
 
+    [Fact]
+    public void Protocol_login_only_auto_selects_a_single_eligible_root_and_never_overrides_an_explicit_name()
+    {
+        var groups = new[]
+        {
+            new Group { Id = 7, Name = "manage", DefaultApplicationId = 3 },
+            new Group { Id = 1, Name = "built-in", DefaultApplicationId = 1 },
+            new Group { Id = 8, Name = "team", ParentId = 7, DefaultApplicationId = 3 },
+            new Group { Id = 9, Name = "unconfigured" }
+        }.AsQueryable();
+
+        var single = LoginApplicationRoute.AllowedGroups(groups, [7, 7, 8, 9, 99]).ToList();
+        Assert.Equal("manage", Assert.Single(single).Name);
+        Assert.Equal("manage", LoginApplicationRoute.SelectGroup(single, null)?.Name);
+        Assert.Null(LoginApplicationRoute.SelectGroup(single, "built-in"));
+        Assert.Empty(LoginApplicationRoute.AllowedGroups(groups, [8, 9]));
+        Assert.Empty(LoginApplicationRoute.AllowedGroups(groups, []));
+
+        var multiple = LoginApplicationRoute.AllowedGroups(groups, [7, 1]).ToList();
+        Assert.Equal(new[] { "built-in", "manage" }, multiple.Select(g => g.Name));
+        Assert.Null(LoginApplicationRoute.SelectGroup(multiple, null));
+        Assert.Equal("manage", LoginApplicationRoute.SelectGroup(multiple, "manage")?.Name);
+        Assert.Null(LoginApplicationRoute.SelectGroup(multiple, "team"));
+    }
+
     [Theory]
     [InlineData("", true, true)]
     [InlineData("all", true, true)]
@@ -123,6 +148,9 @@ public sealed class FrontEndContractTests
         Assert.Null(app);
         Assert.Contains("group_ids", capture.Commands.Last());
         Assert.Contains("parent_id", capture.Commands.Last());
+        var sql = LoginApplicationRoute.AllowedGroups(db.Group, [7, 1]).ToQueryString();
+        Assert.Contains("parent_id = 0", sql);
+        Assert.Contains("default_application_id IS NOT NULL", sql);
     }
 
     [Fact]

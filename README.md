@@ -115,6 +115,8 @@ docker compose ps
 
 > 当前版本未实现 `refresh_token` 授权类型及 RP 发起的登出（RP-initiated logout）。
 
+通过 Discovery 的 `/auth/login` 发起授权时，系统根据 `client_id` 匹配已获许可且配置了默认应用的顶级组织。只有一个时自动选中，多个时由用户选择。也可以使用 `/auth/login/{groupName}` 预选组织，未授权的组织会被拒绝。无需为此给应用额外授权 `built-in`。
+
 示例授权请求：
 
 ```text

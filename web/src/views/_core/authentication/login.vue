@@ -1,12 +1,13 @@
 <script lang="ts" setup>
 import type { LoginParams } from '@/api/auth';
+import type { LoginContext } from '@/api/group';
 import type { LoginConfig, LoginMethodKey } from '@/login-config';
-import type { ApplicationDetail, Group, Provider } from '@/types/models';
+import type { ApplicationDetail, Provider } from '@/types/models';
 
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
-import { NButton, NCheckbox, NForm, NFormItem, NInput, NResult, NSpin, NTabPane, NTabs } from 'naive-ui';
+import { NButton, NCheckbox, NForm, NFormItem, NInput, NResult, NSelect, NSpin, NTabPane, NTabs } from 'naive-ui';
 import { z } from 'zod';
 
 import { createAssertionApi, getAssertionOptionsApi, sendVerificationCodeApi } from '@/api';
@@ -67,11 +68,17 @@ const METHOD_LABEL_KEY: Record<LoginMethodKey, string> = {
   password: 'auth.loginWithPassword',
 };
 
-const group = ref<Group | null>(null);
-const groupName = computed(() => props.isPreview
-  ? props.previewGroupName || 'built-in'
-  : group.value?.name || String(route.params.groupName || 'built-in'));
-const application = computed(() => props.isPreview ? props.previewApplication : group.value?.defaultApplication);
+const group = ref<LoginContext | null>(null);
+const groupName = ref<string | null>(null);
+const groupOptions = computed(() => (group.value?.loginGroups ?? []).map(({ name, displayName }) => ({
+  label: displayName && displayName !== name ? `${displayName} (${name})` : name,
+  value: name,
+})));
+// 组织未选定前只展示应用品牌和选择器，不发码或发起第三方跳转。
+const application = computed(() => {
+  if (props.isPreview) return props.previewApplication;
+  return groupName.value ? group.value?.defaultApplication : null;
+});
 const captchaProvider = computed(() => application.value?.providers?.find((item) => item.type === 'Captcha'));
 const authProviders = computed(() => application.value?.providers?.filter((item) => item.type === 'Auth') ?? []);
 const loadingGroup = ref(false);
@@ -126,6 +133,12 @@ function resetChallenge() {
   captchaCode.value = '';
   verifyId.value = '';
   errors.value = {};
+}
+
+function selectGroup(name: string) {
+  if (loading.value || name === groupName.value || !groupOptions.value.some(option => option.value === name)) return;
+  groupName.value = name;
+  resetChallenge();
 }
 
 watch(loginMethod, resetChallenge);
@@ -280,7 +293,7 @@ async function passkeyAssertion(username: string): Promise<null | string> {
 }
 
 async function doLogin() {
-  if (props.isPreview || loading.value || !availableMethods.value.includes(loginMethod.value)) return;
+  if (props.isPreview || !groupName.value || loading.value || !availableMethods.value.includes(loginMethod.value)) return;
 
   loading.value = true;
   try {
@@ -365,6 +378,7 @@ async function handleResend(
 ): Promise<string> {
   if (!validateCodeDestination()) return '';
   const destination = form.name.trim();
+  const sentFor = groupName.value;
   const authType = destination.includes('@') ? 'Email' : 'SMS';
   const { mfaEnableId } = await sendVerificationCodeApi({
     applicationId: application.value?.id,
@@ -375,7 +389,7 @@ async function handleResend(
     purpose: 'Login',
     type,
   });
-  if (form.name.trim() !== destination || loginMethod.value !== 'code') return '';
+  if (groupName.value !== sentFor || form.name.trim() !== destination || loginMethod.value !== 'code') return '';
   if (!mfaEnableId) {
     toast.error(t('validation.codeSendFailed'));
     return '';
@@ -385,7 +399,7 @@ async function handleResend(
 }
 
 async function handleThirdParty(provider: Provider) {
-  if (props.isPreview || !application.value || loading.value) return;
+  if (props.isPreview || !groupName.value || !application.value || loading.value) return;
   const searchParams = new URLSearchParams(window.location.search);
   // SAML / CAS 登录页的 URL 用 :clientId 承载应用，回跳时后端靠 query 的 client_id 找应用
   if (loginType.value === 'saml' || loginType.value === 'cas') {
@@ -423,15 +437,23 @@ async function loadApplication() {
   loadingGroup.value = true;
   loadError.value = '';
   group.value = null;
+  groupName.value = null;
   resetChallenge();
   try {
-    const loaded = await authStore.loadGroupApplication(groupName.value, typeof clientId === 'string' ? clientId : undefined);
+    if ((clientId != null || loginType.value !== 'login') && (typeof clientId !== 'string' || !clientId.trim())) {
+      loadError.value = t('auth.callbackPage.applicationUnavailable');
+      return;
+    }
+    // 不把没有指定组织的协议入口误当作显式请求 built-in。
+    const requested = route.params.groupName ? String(route.params.groupName) : (clientId ? undefined : 'built-in');
+    const loaded = await authStore.loadGroupApplication(requested, typeof clientId === 'string' ? clientId : undefined);
     if (sequence !== loadSequence) return;
-    if (!loaded?.defaultApplication) {
+    if (!loaded?.defaultApplication || (!loaded.name && (loaded.loginGroups?.length ?? 0) < 2)) {
       loadError.value = t('auth.loginPage.groupNoDefaultApplication');
       return;
     }
     group.value = loaded;
+    groupName.value = loaded.name || null;
   } catch (error) {
     if (sequence !== loadSequence) return;
     loadError.value = error instanceof Error ? error.message : t('auth.callbackPage.applicationUnavailable');
@@ -456,7 +478,24 @@ watch(() => route.fullPath, loadApplication, { immediate: true });
         <NButton @click="loadApplication">{{ t('auth.loginPage.retry') }}</NButton>
       </template>
     </NResult>
-    <p v-else-if="!availableMethods.length && !showThirdParty" class="app-hint">
+    <NFormItem
+      v-else-if="groupOptions.length > 1"
+      class="login__organization"
+      :label="t('auth.loginPage.organization')"
+      label-placement="top"
+      :show-feedback="false"
+    >
+      <NSelect
+        :value="groupName"
+        :options="groupOptions"
+        :disabled="loading || authStore.loginLoading"
+        :filterable="groupOptions.length > 6"
+        :placeholder="t('auth.loginPage.chooseOrganization')"
+        :size="config.form.inputSize"
+        @update:value="selectGroup"
+      />
+    </NFormItem>
+    <p v-if="application && !availableMethods.length && !showThirdParty" class="app-hint">
       {{ t('auth.loginPage.noMethods') }}
     </p>
 
@@ -524,6 +563,7 @@ watch(() => route.fullPath, loadApplication, { immediate: true });
         :validation-status="status('password')"
       >
         <SendCode
+          :key="groupName ?? undefined"
           v-model:code="form.password"
           :application-id="application?.id"
           :before-send="validateCodeDestination"
@@ -559,6 +599,7 @@ watch(() => route.fullPath, loadApplication, { immediate: true });
 
     <Captcha
       v-if="!props.isPreview && availableMethods.length && captchaProvider"
+      :key="groupName ?? undefined"
       ref="captchaRef"
       v-model:captcha-id="captchaId"
       v-model:value="captchaCode"

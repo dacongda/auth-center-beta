@@ -38,10 +38,15 @@ export function refreshGroupChainApi() {
   return http.get<void>('/group/refreshGroupChain');
 }
 
+export interface LoginContext extends Group {
+  /** 多组织入口未选定时 name 为空。普通登录不返回组织列表。 */
+  loginGroups?: Pick<Group, 'displayName' | 'name'>[];
+}
+
 /** 群组 + 默认应用 + 登录页品牌配置 */
 export function getGroupWithApplicationApi(params: {
   clientId?: string;
   groupName?: string;
 }) {
-  return http.get<Group>('/group/getGroupWithApplication', { params });
+  return http.get<LoginContext>('/group/getGroupWithApplication', { params });
 }
