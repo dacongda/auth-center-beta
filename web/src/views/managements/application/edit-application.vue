@@ -1,0 +1,806 @@
+<script lang="ts" setup>
+import type {
+  ApplicationDetail,
+  LoginFormSetting as LoginFormSettingModel,
+} from '@/types/models';
+
+import { computed, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+
+import {
+  NButton,
+  NCard,
+  NDynamicInput,
+  NForm,
+  NFormItem,
+  NGrid,
+  NGridItem,
+  NInput,
+  NInputGroup,
+  NInputNumber,
+  NPopconfirm,
+  NResult,
+  NSelect,
+  NSpin,
+  NSwitch,
+  NTabPane,
+  NTabs,
+  NTreeSelect,
+  useMessage,
+} from 'naive-ui';
+
+import {
+  addApplicationApi,
+  getApplicationApi,
+  getCertOptionsApi,
+  getGroupTreeApi,
+  getProviderOptionsApi,
+  updateApplicationApi,
+} from '@/api';
+import AppIcon from '@/components/AppIcon.vue';
+import AppPage from '@/components/AppPage.vue';
+import LoginConfigEditor from '@/components/login-config/LoginConfigEditor.vue';
+import type { LoginConfig } from '@/login-config';
+import {
+  MAX_APPEARANCE_LENGTH,
+  applicationConfigKey,
+  clearAppLocalOverride,
+  loginConfigToApplicationFields,
+  normalizeLoginConfig,
+  resolveLoginConfig,
+} from '@/login-config';
+import { t } from '@/locales';
+import { usePreferencesStore } from '@/stores/preferences';
+import { parseColor, toHslString } from '@/utils/color';
+
+import {
+  getLoginMethod,
+  getProviderRule,
+  renderCertLabel,
+  samlNameFormats,
+  scopeOptions,
+} from './application-data';
+
+/**
+ * 应用新增 / 编辑
+ * 页签：基础信息、认证信息、认证链接、提供商与表单、主题与个性化(登录页外观)
+ *
+ * 同一份外观草稿供基础信息、编辑器和预览使用，随应用提交完整外观及兼容字段。
+ */
+defineOptions({ name: 'EditApplication' });
+
+const route = useRoute();
+const router = useRouter();
+const message = useMessage();
+const preferences = usePreferencesStore();
+
+const appId = computed(() => (route.params.id ? Number(route.params.id) : null));
+
+const certOptions = ref<Record<string, any>[]>([]);
+const providerOptions = ref<Record<string, any>[]>([]);
+const groupTree = ref<Record<string, any>[]>([]);
+
+/** 认证链接页签里选择的登入群组 */
+const linkGroupName = ref<null | string>(null);
+
+const defaultPrimaryColor = computed(() => {
+  const parsed = parseColor(preferences.state.theme.colorPrimary);
+  return parsed ? toHslString(parsed) : 'hsl(212, 100%, 45%)';
+});
+
+/** 登录表单配置的默认值（后端可能返回 null） */
+function createDefaultLoginFormSetting(): LoginFormSettingModel {
+  return {
+    formLogo: { rule: 'all', style: '', visible: true },
+    input: { rule: '', style: '', visible: true },
+    loginBackground: { rule: '', style: '', visible: true },
+    loginButton: { rule: '', style: '', visible: true },
+    loginPanel: { rule: 'right', style: '', visible: true },
+    thirdPartLogin: { rule: '', style: '', visible: true },
+  };
+}
+
+function createEmptyApplication(): ApplicationDetail {
+  return {
+    accessExpiredSecond: 300,
+    certId: null,
+    clientId: '',
+    clientSecret: '',
+    displayName: '',
+    enableAuthorizeConfirm: false,
+    expiredSecond: 168 * 3600,
+    failLoginForzenMinute: 15,
+    failLoginLimit: 5,
+    faviconUrl: '/AuthCenterWideLogo.svg',
+    groupIds: [],
+    id: 0,
+    loginFormSetting: createDefaultLoginFormSetting(),
+    loginMethods: [
+      { name: 'password', rule: '' },
+      { name: 'code', rule: '' },
+      { name: 'passkey', rule: '' },
+    ],
+    logoDarkUrl: '/AuthCenterWideDarkLogo.svg',
+    logoUrl: '/AuthCenterLogo.svg',
+    name: '',
+    providerItems: [],
+    redirectUrls: [],
+    samlAudiences: [],
+    samlAttributes: [],
+    samlEncrypt: false,
+    samlRedirects: [],
+    samlResponseCompress: false,
+    scopes: [],
+    theme: {
+      primaryColor: defaultPrimaryColor.value,
+      radius: String(preferences.state.theme.radius),
+    },
+  };
+}
+
+const form = ref<ApplicationDetail>(createEmptyApplication());
+const loginConfig = ref<LoginConfig>(normalizeLoginConfig().config);
+const ready = ref(false);
+const loadFailed = ref(false);
+const retryCount = ref(0);
+const saving = ref(false);
+let snapshot = '';
+let savedKey = '';
+
+/** 仅加载或成功保存时更新基线；重置不再重新读取可能已变化的浏览器覆盖。 */
+function acceptApplication(data: ApplicationDetail, config: LoginConfig) {
+  form.value = data;
+  loginConfig.value = config;
+  snapshot = JSON.stringify({ data, config });
+  savedKey = applicationConfigKey(data);
+}
+
+watch([appId, retryCount], async ([id], _previous, onCleanup) => {
+  if (route.name !== 'AddApplication' && route.name !== 'EditApplication') return;
+  ready.value = false;
+  loadFailed.value = false;
+  linkGroupName.value = null;
+  let stale = false;
+  onCleanup(() => { stale = true; });
+  if (id !== null && (!Number.isInteger(id) || id <= 0)) {
+    loadFailed.value = true;
+    return;
+  }
+
+  try {
+    const [groups, providers, certs, detail] = await Promise.all([
+      getGroupTreeApi(),
+      getProviderOptionsApi(),
+      getCertOptionsApi(),
+      id ? getApplicationApi({ id }) : null,
+    ]);
+    if (stale) return;
+    groupTree.value = groups ?? [];
+    providerOptions.value = providers ?? [];
+    certOptions.value = certs ?? [];
+
+    const data = createEmptyApplication();
+    if (id) {
+      if (!detail) {
+        loadFailed.value = true;
+        return;
+      }
+      Object.assign(data, detail, { id, loginMethods: detail.loginMethods ?? [] });
+    } else {
+      data.clientId = crypto.randomUUID().replaceAll('-', '');
+      data.clientSecret = crypto.randomUUID().replaceAll('-', '');
+      if (certs?.[0]?.id) data.certId = Number(certs[0].id);
+    }
+    acceptApplication(data, resolveLoginConfig({ application: data }).config);
+    ready.value = true;
+  } catch {
+    // 不允许用默认表单覆盖未加载的应用；重试会重新请求详情和所有下拉选项。
+    if (!stale) loadFailed.value = true;
+  }
+}, { immediate: true });
+
+/**
+ * 提交前清洗：后端大量字段是不可空 int/string，前端表单允许「空行 / 清空输入 / null」，
+ * 原样提交会触发 JSON 反序列化失败或落库脏值，这里统一归一化。
+ */
+function sanitizeForSubmit(form: ApplicationDetail): null | string {
+  if (!form.name?.trim()) return t('applications.validation.nameRequired');
+  // 1) 签名证书必填（后端 CertId 是非空 int）
+  if (form.certId == null || Number(form.certId) <= 0) {
+    return t('applications.validation.certificateRequired');
+  }
+  form.certId = Number(form.certId);
+
+  // 2) 数值字段清空后会变成 null，回落到默认值
+  const numberDefaults: Record<string, number> = {
+    accessExpiredSecond: 300,
+    expiredSecond: 168 * 3600,
+    failLoginForzenMinute: 15,
+    failLoginLimit: 5,
+  };
+  for (const [key, fallback] of Object.entries(numberDefaults)) {
+    const current = (form as Record<string, unknown>)[key];
+    if (current === null || current === undefined || Number.isNaN(Number(current))) {
+      (form as Record<string, unknown>)[key] = fallback;
+    }
+  }
+
+  // 3) 登陆方式：丢弃未选择方式的行（后端 Name 不可空，空值会让登录校验 NRE）
+  form.loginMethods = (form.loginMethods ?? [])
+    .filter((item) => Boolean(item.name))
+    .map((item) => ({ ...item, rule: item.rule ?? '' }));
+
+  // 4) 只有内置图形验证码使用 Rule[0]；云验证码不需要、也没有规则可选。
+  form.providerItems = (form.providerItems ?? []).filter(
+    (item) => item.providerId !== null && item.providerId !== undefined,
+  );
+  for (const item of form.providerItems) {
+    const provider = findProvider(item.providerId);
+    if (provider) item.type = provider.type;
+    item.rule ??= [];
+    if (provider?.type !== 'Captcha') continue;
+    if (provider.subType !== 'Default') {
+      item.rule = [];
+    } else if (!item.rule[0]) {
+      return t('applications.validation.captchaRuleRequired');
+    }
+  }
+
+  // 5) SAML 属性：丢弃未命名的行；nameFormat 不可为空（后端拼断言时会抛异常）
+  form.samlAttributes = (form.samlAttributes ?? [])
+    .filter((item) => Boolean(item.name))
+    .map((item) => ({
+      ...item,
+      nameFormat: item.nameFormat || 'urn:oasis:names:tc:SAML:2.0:attrname-format:basic',
+    }));
+
+  return null;
+}
+
+async function onSubmit() {
+  if (!ready.value || saving.value) return;
+  const id = appId.value;
+  const previousKey = savedKey;
+  const data = JSON.parse(JSON.stringify(form.value)) as ApplicationDetail;
+  const problem = sanitizeForSubmit(data);
+  if (problem) {
+    message.error(problem);
+    return;
+  }
+
+  const { config, issues } = normalizeLoginConfig(loginConfig.value);
+  if (issues.length) {
+    message.error(t('applications.validation.appearanceInvalid', { message: issues.join('; ') }));
+    return;
+  }
+  const appearanceJson = JSON.stringify(config);
+  if (appearanceJson.length > MAX_APPEARANCE_LENGTH) {
+    message.error(t('applications.validation.appearanceTooLong', { limit: MAX_APPEARANCE_LENGTH }));
+    return;
+  }
+  const legacy = loginConfigToApplicationFields(config, data.loginFormSetting);
+  data.loginFormSetting = { ...legacy.loginFormSetting, appearanceJson };
+  data.theme = legacy.theme;
+  data.logoUrl = config.brand.logoLight;
+  data.logoDarkUrl = config.brand.logoDark;
+
+  saving.value = true;
+  try {
+    if (id) await updateApplicationApi(data);
+    else await addApplicationApi(data);
+    // 保存成功后才清除旧缓存；重新生成 Client ID 时旧键也要一起清理。
+    clearAppLocalOverride(previousKey);
+    if (previousKey !== applicationConfigKey(data)) clearAppLocalOverride(applicationConfigKey(data));
+    if (appId.value !== id) return;
+    acceptApplication(data, config);
+    message.success(id ? t('applications.message.saveSuccess') : t('applications.message.createSuccess'));
+    if (!id) await router.push({ name: 'Applications' });
+  } catch {
+    // 接口已统一提示错误；保留未提交的草稿和上一次成功快照，允许重试。
+  } finally {
+    saving.value = false;
+  }
+}
+
+function onReset() {
+  if (!ready.value || saving.value) return;
+  const { data, config } = JSON.parse(snapshot);
+  form.value = data;
+  loginConfig.value = config;
+  linkGroupName.value = null;
+}
+
+/** 复制提示里展示的字段名 */
+function copyFieldLabel(field: keyof ApplicationDetail | 'oidc link' | 'saml link') {
+  const labels: Record<string, string> = {
+    'clientId': t('applications.form.auth.clientId'),
+    'clientSecret': t('applications.form.auth.clientSecret'),
+    'oidc link': t('applications.form.link.discovery'),
+    'saml link': t('applications.form.link.samlMetadata'),
+  };
+  return labels[String(field)] ?? String(field);
+}
+
+function handleCopy(field: keyof ApplicationDetail | 'oidc link' | 'saml link') {
+  let value = '';
+  if (field === 'oidc link') {
+    value = `${window.location.origin}/.well-known/openid-configuration`;
+  } else if (field === 'saml link') {
+    if (!linkGroupName.value) {
+      message.error(t('applications.message.selectGroupFirst'));
+      return;
+    }
+    value = `${samlLink.value}-${linkGroupName.value}`;
+  } else {
+    value = String(form.value[field] ?? '');
+  }
+  void navigator.clipboard.writeText(value);
+  message.success(t('applications.message.copySuccess', { field: copyFieldLabel(field) }));
+}
+
+function handleRegenerate(field: 'clientId' | 'clientSecret') {
+  form.value[field] = crypto.randomUUID().replaceAll('-', '');
+}
+
+const samlLink = computed(
+  () => `${window.location.origin}/api/saml/metadata/${form.value.clientId ?? ''}`,
+);
+const oidcLink = `${window.location.origin}/.well-known/openid-configuration`;
+const oauthLoginLink = computed(
+  () => `${window.location.origin}/auth/login/${linkGroupName.value ?? ''}`,
+);
+const casLinkGroup = computed(() => {
+  const base = window.location.origin;
+  const group = linkGroupName.value ?? '';
+  const clientId = form.value.clientId ?? '';
+  return {
+    login: `${base}/auth/login-cas/${clientId}-${group}`,
+    logout: `${base}/auth/logout`,
+    proxy: `${base}/cas/${group}/${clientId}/proxy`,
+    proxyValidate: `${base}/cas/${group}/${clientId}/proxyValidate`,
+    samlValidate: `${base}/cas/${group}/${clientId}/samlValidate`,
+    serviceValidate: `${base}/cas/${group}/${clientId}/serviceValidate`,
+    validate: `${base}/cas/${group}/${clientId}/validate`,
+  };
+});
+
+function downloadMetadata() {
+  if (!linkGroupName.value) {
+    message.error(t('applications.message.selectGroupFirst'));
+    return;
+  }
+  fetch(`${samlLink.value}-${linkGroupName.value}`)
+    .then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.blob();
+    })
+    .then((blob) => {
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'metadata.xml';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    })
+    .catch((error: Error) => {
+      message.error(t('applications.message.downloadFailed', { message: error.message }));
+    });
+}
+
+/** 群组下拉（NTreeSelect 用树，登入群组用扁平名） */
+const groupTreeOptions = computed(() =>
+  (groupTree.value as any[]).map(function mapGroup(item: any): any {
+    return {
+      children: item.children?.length ? item.children.map(mapGroup) : undefined,
+      id: item.id,
+      name: item.name,
+    };
+  }),
+);
+
+/** 登入群组必须是顶级群组（后端拒绝 ParentId != 0 的群组，见 AuthController.Login） */
+const accessGroupOptions = computed(() =>
+  (groupTree.value as any[])
+    .filter((item) => !item.parentId)
+    .map((item) => ({
+      label: String(item.name ?? ''),
+      value: String(item.name ?? ''),
+    })),
+);
+
+const providerSelectOptions = computed(() =>
+  providerOptions.value.map((item) => ({
+    disabled: (form.value.providerItems ?? []).some(
+      (pi) => Number(pi.providerId) === Number(item.id),
+    ),
+    label: `${item.name} (${item.type})`,
+    type: item.type,
+    value: Number(item.id),
+  })),
+);
+
+// Provider 规则矩阵与登录方式表含译文，切换语言时需要重建
+const providerRuleMap = computed(() => getProviderRule(t));
+const loginMethodMap = computed(() => getLoginMethod(t));
+
+const loginMethodOptions = computed(() =>
+  Object.keys(loginMethodMap.value).map((key) => ({
+    disabled: (form.value.loginMethods ?? []).some((item) => item.name === key),
+    label: loginMethodMap.value[key]?.label ?? key,
+    value: key,
+  })),
+);
+
+const certSelectOptions = computed(() =>
+  certOptions.value.map((item) => ({ ...item, value: Number(item.id) })),
+);
+
+function findProvider(providerId: null | number) {
+  return providerOptions.value.find(
+    (item) => Number(item.id) === Number(providerId),
+  );
+}
+
+function providerRules(providerId: null | number) {
+  const provider = findProvider(providerId);
+  const typeName = provider ? String(provider.type) : '';
+  const subTypeName = provider ? String(provider.subType) : '';
+  const rule =
+    typeName && subTypeName ? providerRuleMap.value[typeName]?.[subTypeName] : undefined;
+  return rule ?? { multiple: false, options: [] };
+}
+
+function handleProviderItemUpdate(value: number, index: number) {
+  const item = form.value.providerItems?.[index];
+  if (!item) return;
+  const provider = findProvider(value);
+  item.providerId = value;
+  item.type = provider?.type as string;
+  item.rule = [];
+}
+
+/** 表单预览用：把选中的 Provider 组装进应用对象 */
+const previewApplication = computed<ApplicationDetail>(() => {
+  const ids = new Set((form.value.providerItems ?? []).map((item) => Number(item.providerId)));
+  return {
+    ...form.value,
+    logoUrl: loginConfig.value.brand.logoLight,
+    logoDarkUrl: loginConfig.value.brand.logoDark,
+    loginMethods: (form.value.loginMethods ?? []).filter((item) => Boolean(item.name)),
+    providers: providerOptions.value.filter((item) =>
+      ids.has(Number(item.id)),
+    ) as any,
+  };
+});
+</script>
+
+<template>
+  <AppPage :title="appId ? t('applications.form.editTitle') : t('applications.form.addTitle')">
+    <template #extra>
+      <NButton @click="router.back()">{{ t('applications.actions.back') }}</NButton>
+    </template>
+
+    <NGrid cols="1" responsive="screen">
+      <NGridItem>
+        <NCard>
+          <NResult v-if="loadFailed" status="error" :title="t('applications.message.loadFailed')">
+            <template #footer>
+              <NButton @click="retryCount++">{{ t('applications.actions.retry') }}</NButton>
+            </template>
+          </NResult>
+          <NSpin v-else-if="!ready" />
+          <NForm v-else :disabled="saving" label-placement="left" label-width="150">
+            <NTabs animated :inert="saving" type="line">
+              <!-- 基础信息 -->
+              <NTabPane name="basicSetting" :tab="t('applications.form.tabs.basic')">
+                <NFormItem :label="t('applications.form.basic.appName')">
+                  <NInput v-model:value="form.name" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.basic.displayName')">
+                  <NInput v-model:value="form.displayName" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.basic.thumbnail')">
+                  <NInput v-model:value="form.faviconUrl" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.basic.thumbnailPreview')">
+                  <img v-if="form.faviconUrl" :src="form.faviconUrl" style="height: 50px" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.basic.logo')">
+                  <NInput v-model:value="loginConfig.brand.logoLight" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.basic.logoPreview')">
+                  <img v-if="loginConfig.brand.logoLight" :src="loginConfig.brand.logoLight" style="height: 50px" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.basic.darkLogo')">
+                  <NInput v-model:value="loginConfig.brand.logoDark" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.basic.darkLogoPreview')">
+                  <img v-if="loginConfig.brand.logoDark" :src="loginConfig.brand.logoDark" style="height: 50px" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.basic.availableGroups')">
+                  <NTreeSelect
+                    v-model:value="form.groupIds"
+                    children-field="children"
+                    default-expand-all
+                    key-field="id"
+                    label-field="name"
+                    multiple
+                    :options="groupTreeOptions"
+                  />
+                </NFormItem>
+              </NTabPane>
+
+              <!-- 认证信息 -->
+              <NTabPane name="authSetting" :tab="t('applications.form.tabs.auth')">
+                <NFormItem :label="t('applications.form.auth.clientId')">
+                  <NInputGroup>
+                    <NInput readonly v-model:value="form.clientId" />
+                    <NButton @click="handleCopy('clientId')">
+                      <template #icon><AppIcon icon="copy" /></template>
+                    </NButton>
+                    <NPopconfirm @positive-click="handleRegenerate('clientId')">
+                      <template #trigger>
+                        <NButton>{{ t('applications.actions.regenerate') }}</NButton>
+                      </template>
+                      {{ t('applications.confirm.regenerateClientId') }}
+                    </NPopconfirm>
+                  </NInputGroup>
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.clientSecret')">
+                  <NInputGroup>
+                    <NInput readonly v-model:value="form.clientSecret" />
+                    <NButton @click="handleCopy('clientSecret')">
+                      <template #icon><AppIcon icon="copy" /></template>
+                    </NButton>
+                    <NPopconfirm @positive-click="handleRegenerate('clientSecret')">
+                      <template #trigger>
+                        <NButton>{{ t('applications.actions.regenerate') }}</NButton>
+                      </template>
+                      {{ t('applications.confirm.regenerateClientSecret') }}
+                    </NPopconfirm>
+                  </NInputGroup>
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.authorizeConfirm')">
+                  <NSwitch v-model:value="form.enableAuthorizeConfirm" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.failLoginLimit')">
+                  <NInputNumber v-model:value="form.failLoginLimit">
+                    <template #suffix>{{ t('applications.unit.attempts') }}</template>
+                  </NInputNumber>
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.failLoginWait')">
+                  <NInputNumber v-model:value="form.failLoginForzenMinute">
+                    <template #suffix>{{ t('applications.unit.minutes') }}</template>
+                  </NInputNumber>
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.redirectUri')">
+                  <NDynamicInput v-model:value="form.redirectUrls" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.samlAudience')">
+                  <NDynamicInput v-model:value="form.samlAudiences" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.samlRedirect')">
+                  <NDynamicInput
+                    v-model:value="form.samlRedirects"
+                    :on-create="() => ({ issuer: '', redirectUrl: '' })"
+                  >
+                    <template #default="{ value }">
+                      <NInput v-model:value="value.issuer" placeholder="Issuer" />
+                      <NInput v-model:value="value.redirectUrl" placeholder="Redirect URL" />
+                    </template>
+                  </NDynamicInput>
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.samlAttributes')" style="overflow: auto">
+                  <NDynamicInput
+                    v-model:value="form.samlAttributes"
+                    :on-create="
+                      () => ({
+                        name: '',
+                        nameFormat: 'urn:oasis:names:tc:SAML:2.0:attrname-format:basic',
+                        value: '',
+                      })
+                    "
+                    style="min-width: 800px"
+                  >
+                    <template #default="{ value }">
+                      <NInputGroup>
+                        <NInput v-model:value="value.name" placeholder="name" style="width: 40%" />
+                        <NSelect
+                          v-model:value="value.nameFormat"
+                          :options="samlNameFormats"
+                          placeholder="nameFormat"
+                          style="width: 20%"
+                        />
+                        <NInput v-model:value="value.value" placeholder="value" style="width: 40%" />
+                      </NInputGroup>
+                    </template>
+                  </NDynamicInput>
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.scopes')">
+                  <NSelect v-model:value="form.scopes" multiple tag :options="scopeOptions" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.tokenExpired')">
+                  <NInputNumber
+                    v-model:value="form.expiredSecond"
+                    :default-value="168 * 3600"
+                    :format="(value: null | number) => ((value ?? 0) / 3600).toString()"
+                    :parse="(value: string) => Number.parseInt(value) * 3600"
+                    :step="3600"
+                  >
+                    <template #suffix>{{ t('applications.unit.hours') }}</template>
+                  </NInputNumber>
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.accessExpired')">
+                  <NInputNumber
+                    v-model:value="form.accessExpiredSecond"
+                    :default-value="2 * 60"
+                    :format="(value: null | number) => ((value ?? 0) / 60).toString()"
+                    :parse="(value: string) => Number.parseInt(value) * 60"
+                    :step="60"
+                  >
+                    <template #suffix>{{ t('applications.unit.minutes') }}</template>
+                  </NInputNumber>
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.samlResponseCompress')">
+                  <NSwitch v-model:value="form.samlResponseCompress" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.samlEncrypt')">
+                  <NSwitch v-model:value="form.samlEncrypt" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.auth.certificate')">
+                  <NSelect
+                    v-model:value="form.certId"
+                    :options="certSelectOptions"
+                    :render-label="renderCertLabel"
+                  />
+                </NFormItem>
+              </NTabPane>
+
+              <!-- 认证链接 -->
+              <NTabPane name="authLink" :tab="t('applications.form.tabs.authLink')">
+                <NFormItem :label="t('applications.form.link.loginGroup')">
+                  <NSelect
+                    v-model:value="linkGroupName"
+                    :options="accessGroupOptions"
+                    :placeholder="t('ui.placeholderSelect')"
+                    style="width: 240px"
+                  />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.link.oauthLoginLink')">
+                  <NInput readonly :value="oauthLoginLink" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.link.discovery')">
+                  <NInputGroup>
+                    <NInput readonly :value="oidcLink" />
+                    <NButton @click="handleCopy('oidc link')">
+                      <template #icon><AppIcon icon="copy" /></template>
+                    </NButton>
+                  </NInputGroup>
+                </NFormItem>
+                <NFormItem :label="t('applications.form.link.samlMetadata')">
+                  <NInputGroup>
+                    <NInput readonly :value="`${samlLink}-${linkGroupName ?? ''}`" />
+                    <NButton @click="handleCopy('saml link')">
+                      <template #icon><AppIcon icon="copy" /></template>
+                    </NButton>
+                    <NButton @click="downloadMetadata">
+                      <template #icon><AppIcon icon="download" /></template>
+                    </NButton>
+                  </NInputGroup>
+                </NFormItem>
+                <NFormItem :label="t('applications.form.link.casLogin')">
+                  <NInput readonly :value="casLinkGroup.login" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.link.casLogout')">
+                  <NInput readonly :value="casLinkGroup.logout" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.link.casValidate')">
+                  <NInput readonly :value="casLinkGroup.validate" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.link.casServiceValidate')">
+                  <NInput readonly :value="casLinkGroup.serviceValidate" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.link.casProxyValidate')">
+                  <NInput readonly :value="casLinkGroup.proxyValidate" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.link.casProxy')">
+                  <NInput readonly :value="casLinkGroup.proxy" />
+                </NFormItem>
+                <NFormItem :label="t('applications.form.link.casSamlValidate')">
+                  <NInput readonly :value="casLinkGroup.samlValidate" />
+                </NFormItem>
+              </NTabPane>
+
+              <!-- 提供商与表单 -->
+              <NTabPane name="providerAndForm" :tab="t('applications.form.tabs.provider')">
+                <NFormItem :label="t('applications.form.provider.loginMethods')" style="overflow: auto">
+                  <NDynamicInput
+                    v-model:value="form.loginMethods"
+                    :on-create="() => ({ name: null, rule: '' })"
+                    show-sort-button
+                    style="min-width: 800px"
+                  >
+                    <template #default="{ value }">
+                      <NSelect
+                        v-model:value="value.name"
+                        :options="loginMethodOptions"
+                        :placeholder="t('applications.form.provider.loginMethodPlaceholder')"
+                      />
+                      <NSelect
+                        v-if="value.name && loginMethodMap[value.name]?.rule"
+                        v-model:value="value.rule"
+                        :options="loginMethodMap[value.name]?.rule ?? []"
+                        :placeholder="t('applications.form.provider.rulePlaceholder')"
+                      />
+                    </template>
+                  </NDynamicInput>
+                </NFormItem>
+                <NFormItem :label="t('applications.form.provider.providerList')" style="overflow: auto">
+                  <NDynamicInput
+                    v-model:value="form.providerItems"
+                    :on-create="() => ({ providerId: null, rule: [], type: '' })"
+                    show-sort-button
+                    style="min-width: 800px"
+                  >
+                    <template #default="{ value, index }">
+                      <NSelect
+                        :options="providerSelectOptions"
+                        :placeholder="t('applications.form.provider.providerPlaceholder')"
+                        style="width: 40%"
+                        :value="value.providerId"
+                        @update:value="(val) => handleProviderItemUpdate(Number(val), index)"
+                      />
+                      <NInput
+                        disabled
+                        :placeholder="t('applications.form.provider.typePlaceholder')"
+                        style="width: 20%"
+                        v-model:value="value.type"
+                      />
+                      <NSelect
+                        :disabled="providerRules(value.providerId).options.length === 0"
+                        :multiple="providerRules(value.providerId).multiple"
+                        :options="providerRules(value.providerId).options"
+                        :placeholder="providerRules(value.providerId).options.length
+                          ? t('applications.form.provider.rulePlaceholder')
+                          : t('applications.form.provider.ruleNotRequired')"
+                        style="width: 40%"
+                        :value="
+                          providerRules(value.providerId).multiple
+                            ? value.rule
+                            : value.rule?.[0]
+                        "
+                        @update:value="
+                          (val) => {
+                            value.rule = providerRules(value.providerId).multiple
+                              ? (val as string[])
+                              : ([val] as string[]);
+                          }
+                        "
+                      />
+                    </template>
+                  </NDynamicInput>
+                </NFormItem>
+              </NTabPane>
+
+              <!-- 主题与个性化：登录页外观（逐应用），左表单 + 右实时预览 -->
+              <NTabPane name="themeAndCustom" :tab="t('applications.form.tabs.theme')">
+                <LoginConfigEditor
+                  v-model="loginConfig"
+                  :application="previewApplication"
+                  :group-name="linkGroupName"
+                />
+              </NTabPane>
+            </NTabs>
+
+            <div class="form-actions">
+              <NButton :disabled="saving" @click="onReset">{{ t('common.reset') }}</NButton>
+              <NButton :loading="saving" type="primary" @click="onSubmit">{{ t('common.submit') }}</NButton>
+            </div>
+          </NForm>
+        </NCard>
+      </NGridItem>
+    </NGrid>
+  </AppPage>
+</template>

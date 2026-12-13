@@ -1,0 +1,47 @@
+import type { PageResult } from '@/types/api';
+import type { Group } from '@/types/models';
+
+import { http } from './client';
+
+/** 群组树 */
+export function getGroupTreeApi() {
+  return http.get<Group[]>('/group/getGroupTree');
+}
+
+/** 扁平化群组列表 */
+export function getGroupsApi(params: Record<string, unknown> = {}) {
+  return http.get<PageResult<Group> | Group[]>('/group/getGroups', { params });
+}
+
+/** 按 Id 查询群组 */
+export function getGroupApi(params: { id: number }) {
+  return http.get<Group>('/group', { params });
+}
+
+/** 新增群组 */
+export function addGroupApi(data: Partial<Group> & Record<string, unknown>) {
+  return http.post<Group>('/group', data);
+}
+
+/** 更新群组 */
+export function updateGroupApi(data: Partial<Group> & Record<string, unknown>) {
+  return http.put<Group>('/group', data);
+}
+
+/** 删除群组 */
+export function deleteGroupApi(params: { id: number }) {
+  return http.delete<void>('/group', { params });
+}
+
+/** 重算群组链（parentChain） */
+export function refreshGroupChainApi() {
+  return http.get<void>('/group/refreshGroupChain');
+}
+
+/** 群组 + 默认应用 + 登录页品牌配置 */
+export function getGroupWithApplicationApi(params: {
+  clientId?: string;
+  groupName?: string;
+}) {
+  return http.get<Group>('/group/getGroupWithApplication', { params });
+}

@@ -1,0 +1,178 @@
+// ============================================================================
+// 全局样式：reset、语义色变量、布局壳层、路由过渡、滚动条。
+// 语义色以 CSS 变量暴露，html.dark 时整体切换，供布局与业务组件直接使用。
+// ============================================================================
+
+@use './variables' as *;
+@use './utilities';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+:root {
+  --app-bg: #f5f7fa;
+  --app-card-bg: #ffffff;
+  --app-header-bg: #ffffff;
+  --app-sidebar-bg: #ffffff;
+  --app-border: #e5e7eb;
+  --app-border-strong: #d9dde3;
+  --app-text: #1f2937;
+  --app-text-muted: #6b7280;
+  --app-hover-bg: #f0f2f5;
+  --app-active-bg: #e8f3ff;
+  --app-danger: #d03050;
+  --app-scrollbar-thumb: rgb(0 0 0 / 16%);
+  --app-shadow-sm: 0 1px 2px rgb(0 0 0 / 6%);
+  --app-shadow-md: 0 6px 24px rgb(0 0 0 / 10%);
+}
+
+html.dark {
+  --app-bg: #101014;
+  --app-card-bg: #18181c;
+  --app-header-bg: #18181c;
+  --app-sidebar-bg: #18181c;
+  --app-border: #2a2a30;
+  --app-border-strong: #35353c;
+  --app-text: #e5e7eb;
+  --app-text-muted: #9ca3af;
+  --app-hover-bg: #232328;
+  --app-active-bg: #1b2a3d;
+  --app-danger: #e88080;
+  --app-scrollbar-thumb: rgb(255 255 255 / 18%);
+  --app-shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
+  --app-shadow-md: 0 6px 24px rgb(0 0 0 / 50%);
+}
+
+html {
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  color: var(--app-text);
+  background-color: var(--app-bg);
+  font-family:
+    -apple-system, blinkmacsystemfont, 'Segoe UI', roboto, 'Helvetica Neue', arial,
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  transition: background-color var(--app-transition, 0.2s) ease;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+#app {
+  @include scrollbar;
+}
+
+/* ---------------------------------------------------------------------------
+ * 路由过渡
+ * ------------------------------------------------------------------------- */
+.fade-slide-enter-active,
+.fade-slide-leave-active {
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
+}
+
+.fade-slide-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.fade-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.16s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+/* ---------------------------------------------------------------------------
+ * 布局壳层
+ * ------------------------------------------------------------------------- */
+.app-shell {
+  display: flex;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--app-bg);
+}
+
+.app-shell__main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.app-shell__content {
+  position: relative;
+  overflow: auto;
+  flex: 1;
+  padding: $content-padding;
+
+  @include scrollbar;
+}
+
+/* ---------------------------------------------------------------------------
+ * 通用卡片 / 分区
+ * ------------------------------------------------------------------------- */
+.app-card {
+  padding: 16px;
+  border: 1px solid var(--app-border);
+  border-radius: $radius-md;
+  background-color: var(--app-card-bg);
+  box-shadow: var(--app-shadow-sm);
+}
+
+/* 表单底部的操作区：与字段区隔开，按钮之间留出间距 */
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 4px;
+  padding: 18px 0 2px;
+  border-top: 1px solid var(--app-border);
+}
+
+.app-section-title {
+  margin: 0 0 12px;
+  color: var(--app-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.app-hint {
+  color: var(--app-text-muted);
+  font-size: 12px;
+}
+
+.app-loading-mask {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 0;
+}

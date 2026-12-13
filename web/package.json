@@ -1,0 +1,45 @@
+{
+  "name": "auth-center-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "HuiPass 管理前端（Naive UI 精简版，不依赖任何外部前端仓库）",
+  "scripts": {
+    "dev": "vite --mode development",
+    "build": "vue-tsc --noEmit -p tsconfig.json && vite build --mode production",
+    "build:only": "vite build --mode production",
+    "preview": "vite preview --mode production",
+    "test:flows": "node --test scripts/interaction.test.mjs",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json",
+    "i18n:check": "node scripts/check-i18n.mjs"
+  },
+  "dependencies": {
+    "@iconify/vue": "^5.0.1",
+    "@vueuse/core": "^14.3.0",
+    "axios": "^1.16.1",
+    "dayjs": "^1.11.20",
+    "naive-ui": "^2.44.1",
+    "pinia": "^3.0.4",
+    "seemly": "^0.3.10",
+    "vue": "^3.5.34",
+    "vue-cropper": "^1.1.4",
+    "vue-i18n": "^11.4.4",
+    "vue-router": "^5.0.7",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.1",
+    "@vitejs/plugin-vue": "^6.0.7",
+    "@vitejs/plugin-vue-jsx": "^5.1.5",
+    "playwright-core": "1.60.0",
+    "sass": "^1.99.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.0.13",
+    "vue-tsc": "^3.3.1"
+  },
+  "engines": {
+    "node": "^22.18.0 || ^24.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "packageManager": "pnpm@10.33.4"
+}

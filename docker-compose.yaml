@@ -1,7 +1,9 @@
-version: "3"
 services:
     hui-pass:
         image: dacongda/auth-center-beta:master
+        build:
+            context: .
+            target: final
         container_name: hui-pass
         restart: always
         # volumes:

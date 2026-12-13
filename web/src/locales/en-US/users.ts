@@ -1,0 +1,123 @@
+/** Users and groups management. */
+import type zhCN from '../zh-CN/users';
+
+const enUS: typeof zhCN = {
+  groups: {
+    columns: {
+      id: 'ID',
+      index: 'No.',
+      name: 'Group name',
+      parentChain: 'Group chain',
+      parentId: 'Parent group ID',
+      topId: 'Top group ID',
+    },
+    form: {
+      addTitle: 'Add group',
+      back: 'Go back',
+      defaultApplication: 'Default application',
+      defaultRoles: 'Default roles',
+      disableSignup: 'Disable sign-up',
+      displayName: 'Display name',
+      displayNamePlaceholder: 'Enter the group display name',
+      editTitle: 'Edit group',
+      name: 'Group name',
+      namePlaceholder: 'Enter the group name',
+      parentId: 'Parent group',
+    },
+    list: {
+      addChild: 'Add subgroup',
+      addGroup: 'Add group',
+      deleteChildrenFirst: 'Delete the subgroups first',
+      deleteConfirm: 'Delete group {name}?',
+      refreshChain: 'Refresh group chain',
+      title: 'Groups',
+    },
+    role: {
+      admin: 'Administrator',
+      user: 'User',
+    },
+    validation: {
+      displayNameRequired: 'Enter a display name',
+      nameRequired: 'Enter a group name',
+      parentSelf: 'The current group cannot be selected',
+    },
+  },
+  users: {
+    columns: {
+      email: 'Email',
+      groupName: 'Group',
+      id: 'ID',
+      isAdmin: 'User type',
+      name: 'Username',
+      phone: 'Phone',
+    },
+    form: {
+      addTitle: 'Add user',
+      back: 'Go back',
+      editTitle: 'Edit user',
+      email: 'Email',
+      emailPlaceholder: 'Enter an email address',
+      groupId: 'Group',
+      id: 'ID',
+      idPlaceholder: 'Enter an ID',
+      inheritRoles: 'Inherited roles',
+      inheritRolesPlaceholder: 'Inherited from the group automatically',
+      isAdmin: 'Administrator',
+      isForbidden: 'Disable account',
+      name: 'Username',
+      namePlaceholder: 'Enter a username',
+      password: 'Password',
+      passwordPlaceholder: 'Enter a password',
+      phone: 'Phone',
+      phonePlaceholder: 'Enter a phone number',
+      roles: 'Roles',
+      securityChanged: 'Security settings updated. Please sign in again.',
+    },
+    import: {
+      columns: {
+        email: 'Email',
+        name: 'Username',
+        phone: 'Phone',
+        row: 'Row',
+        statusReason: 'Status / reason',
+        userId: 'User ID',
+      },
+      emptyHint: 'Import results will appear here (.xlsx only)',
+      fileRequired: 'Select an Excel file to import',
+      groupPlaceholder: 'Select a target group',
+      groupRequired: 'Please select a target group',
+      statusFailed: 'Failed',
+      statusSuccess: 'Succeeded',
+      summaryFailed: 'Import validation failed (no users were written). Rows with problems: {count}',
+      summarySuccess: 'Import completed: {created} added, {updated} updated',
+      title: 'Import users',
+      uploadHint: 'Click or drag an Excel file here to upload',
+    },
+    list: {
+      addGroup: 'Add group',
+      addUser: 'Add user',
+      deleteConfirm: 'Delete user {name}?',
+      title: 'Users',
+    },
+    role: {
+      admin: 'Administrator',
+      user: 'User',
+    },
+    tree: {
+      addChildGroup: 'Add subgroup',
+      viewGroupInfo: 'View group details',
+    },
+    type: {
+      admin: 'Administrator',
+      user: 'Regular user',
+    },
+    validation: {
+      email: 'Enter a valid email address',
+      idRequired: 'Enter an ID',
+      nameRequired: 'Enter a username',
+      passwordRequired: 'Enter a password',
+    },
+  },
+};
+
+export default enUS;

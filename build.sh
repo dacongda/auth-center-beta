@@ -1,9 +1,10 @@
-﻿#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-cd ./ui
-
-pnpm run install
-pnpm run build:naive
-
-cd ..
-mv -f ./ui/apps/web-naive/dist/ ./wwwroot
+cd "$(dirname -- "$0")/web"
+pnpm install --frozen-lockfile
+pnpm run build
+test -s dist/index.html
+test -s dist/login-config.json
+mkdir -p ../wwwroot
+cp -R dist/. ../wwwroot/

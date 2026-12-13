@@ -1,313 +1,246 @@
 <div align="center">
-  <a>
-    <img alt="HuiPass Logo" width="215" src="https://github.com/dacongda/auth-center-beta-ui/blob/main/apps/web-naive/public/AuthCenterLogo.svg">
-  </a>
+  <img alt="HuiPass Logo" width="92" src="./web/public/AuthCenterLogo.svg">
   <h1>HuiPass</h1>
   <p>
-    一个自托管、多协议的身份认证与访问管理平台，基于 .NET 10 和 PostgreSQL 构建。
+    自托管、多协议身份认证与访问管理平台，基于 .NET 10、PostgreSQL 与 Redis 构建。
+  </p>
+  <p>
+    <a href="#系统架构">系统架构</a> ·
+    <a href="#快速开始">快速开始</a> ·
+    <a href="#接入应用">接入应用</a> ·
+    <a href="#配置与本地开发">本地开发</a> ·
+    <a href="#界面预览">界面预览</a> ·
+    <a href="./README_en.md">English</a>
   </p>
 </div>
 
----
+HuiPass 集中管理用户身份、单点登录（SSO）和客户端应用接入。它支持 **OAuth 2.0**、**OpenID Connect（OIDC）**、**SAML 2.0** 和 **CAS**，并可作为联邦代理接入外部身份源。
 
-[English](./README_en.md)
+## 系统架构
 
-## 项目简介
+![HuiPass 系统架构图](./docs/architecture.svg)
 
-HuiPass 是一个统一的认证服务器，为你的所有应用集中管理用户身份、单点登录和访问控制。它支持 **OAuth 2.0**、**OpenID Connect (OIDC)**、**SAML 2.0** 和 **CAS** 协议——无论你是在保护现代 SPA 应用、传统企业系统还是内部工具，都可以通过一个平台完成管理。
+同一个 ASP.NET Core 10 服务托管 Vue 3 登录页、管理后台和认证端点。PostgreSQL 保存用户、群组、应用、证书与提供者配置；Redis 保存会话、授权码、验证码与临时票据。头像与上传文件可存放在本地磁盘或 S3 兼容存储。
 
-### 核心功能
+<details>
+<summary><strong>主要能力与可选集成</strong></summary>
 
-- **单点登录** — 一次登录即可访问所有已连接的应用。HuiPass 既可以作为身份提供者，也可以作为联邦代理，对接外部的 OAuth 2.0 / OIDC / SAML 提供者。
-- **多协议支持** — 开箱即用地支持 OAuth 2.0 授权码流程、OpenID Connect（含 Discovery）、SAML 2.0 SP-initiated SSO 以及 CAS 服务票据。
-- **多种登录方式** — 支持密码登录（BCrypt 加密）、FIDO2/WebAuthn 无密码登录（通行密钥）、TOTP 动态验证码、邮箱验证码以及短信验证码等多种认证方式。
-- **多因素认证** — 可灵活配置每个应用的 MFA 策略，支持 TOTP、邮箱和手机三种第二因素验证。
-- **应用管理** — 注册任意数量的客户端应用，支持独立的作用域、回调地址、Token 有效期，以及完全可自定义的登录页品牌样式（Logo、主题色、圆角、表单布局等）。
-- **用户与群组管理** — 完整的用户生命周期管理，支持基于群组的访问控制。可通过 Excel 进行批量导入/导出。
-- **第三方身份集成** — 支持配置外部 OAuth 2.0、OIDC 和 SAML 身份提供者，实现联邦认证。
-- **审计日志** — 追踪平台上的所有认证事件。
-- **验证码集成** — 内置支持多种验证码服务：hCaptcha、reCAPTCHA v2、Cloudflare Turnstile、阿里云验证码、腾讯验证码。
-- **短信与邮件** — 支持通过 Twilio、腾讯云短信或 SMTP（MailKit）发送验证码。
-- **文件存储后端** — 支持本地文件系统或 AWS S3 存储头像、Logo 和上传文件。
-- **限流保护** — 内置登录频率限制和用户操作频率限制，有效防止暴力破解。
+- **多协议单点登录**
+  - **OAuth 2.0 / OIDC**：支持授权码模式（含 PKCE）与隐式/混合响应类型，提供 Discovery、JWKS、Token Introspection 与 UserInfo 端点。
+  - **SAML 2.0**：支持 SP 发起的 SSO（HTTP-Redirect / HTTP-POST 绑定）、IdP 元数据导出、响应签名、可选断言加密与自定义属性映射。
+  - **CAS**：支持 CAS 1.0 / 2.0 / 3.0 票据校验、代理票据（Proxy）与 SAML 校验。
+- **身份验证与安全**
+  - 支持密码（BCrypt）、邮箱/短信验证码，以及 FIDO2 / WebAuthn 通行密钥（Passkey）登录。
+  - 可按应用配置登录方式。用户可启用 TOTP、邮箱或短信多因素认证（MFA），并使用一次性恢复代码。
+  - 内置登录与验证接口限流、密码/MFA/权限变更后的会话失效机制（SecurityStamp），以及会话查看与令牌撤销。
+- **应用、群组与用户管理**
+  - 支持多客户端应用注册，可分别配置回调地址、作用域、签名证书（RSA / ECDSA）、令牌有效期与登录页样式。
+  - 支持层级群组与角色继承，以及基于 Excel（`.xlsx`）的批量用户导入。
+- **可插拔外部集成**（在管理后台按需配置）
+  - **外部身份源**：OAuth 2.0、OIDC、SAML 2.0、微信。
+  - **验证码**：内置图形验证码、hCaptcha、reCAPTCHA v2、Cloudflare Turnstile、阿里云验证码、腾讯云验证码。
+  - **邮件与短信**：SMTP（MailKit）、Twilio、腾讯云短信。
+  - **文件存储**：本地目录或 S3 兼容对象存储。
 
----
+</details>
 
-## 演示图片
+## 快速开始
 
-![Login Page](./docs/page_login.png)
-
-![Group Manage](./docs/page_group_manage.png)
-
-![User Manage](./docs/page_user_manage.png)
-
-## 技术栈
-
-| 层级 | 技术 |
-|------|------|
-| 运行时 | .NET 10 (ASP.NET Core) |
-| 数据库 | PostgreSQL（通过 Entity Framework Core） |
-| 缓存 / 会话 | Redis |
-| 前端框架 | Vue 3 + Naive UI |
-| 前端构建 | Vite + pnpm (Monorepo) |
-| 容器化 | Docker & Docker Compose |
-| 密码加密 | BCrypt |
-| JWT 认证 | JWT + Microsoft IdentityModel |
-| FIDO2/WebAuthn | Fido2.NET |
-| TOTP | Otp.NET |
-| 文档阅读 | OpenXml + NPOI |
-| 图片处理 | SkiaSharp |
-
----
-
-## 项目结构
-
-```
-AuthCenter/
-├── Controllers/          # API 控制器
-│   ├── ApplicationController.cs   # 应用管理
-│   ├── AuditLoggingController.cs  # 审计日志
-│   ├── AuthController.cs          # 用户认证（登录/注册/MFA）
-│   ├── CaptchaController.cs       # 验证码获取
-│   ├── CasController.cs           # CAS 协议
-│   ├── CertController.cs          # 证书管理
-│   ├── Fido2Controller.cs         # FIDO2/WebAuthn 通行密钥
-│   ├── GroupController.cs         # 群组管理
-│   ├── MfaController.cs           # 多因素认证管理
-│   ├── OAuthController.cs         # OAuth 2.0 / OIDC
-│   ├── ProviderController.cs      # 第三方身份提供者
-│   ├── SamlController.cs          # SAML 2.0
-│   ├── UserController.cs          # 用户管理
-│   └── WellKnowController.cs      # OIDC Discovery
-├── Models/               # 数据模型
-│   ├── Application.cs     # 应用/客户端模型
-│   ├── Cert.cs            # 证书模型
-│   ├── Group.cs           # 群组模型
-│   ├── Provider.cs        # 第三方身份提供者模型
-│   ├── User.cs            # 用户模型
-│   ├── UserSession.cs     # 用户会话模型
-│   └── WebAuthnCredential.cs  # WebAuthn 凭证
-├── Providers/            # 可插拔提供者
-│   ├── IdProvider/        # 身份提供者（OAuth2、OIDC、SAML）
-│   ├── SMSProvider/       # 短信提供者（Twilio、腾讯云）
-│   └── StorageProvider/   # 存储提供者（本地、S3）
-├── Captcha/              # 验证码提供者
-├── Handler/              # 认证处理器与异常处理
-├── HostServices/         # 后台服务（过期Token清理）
-├── Data/                 # 数据库上下文
-├── Migrations/           # EF Core 数据库迁移
-├── ViewModels/           # 视图模型与请求/响应体
-├── Utils/                # 工具类
-├── ui/                   # 前端工程（Vue 3 + Naive UI Monorepo）
-├── upload/               # 本地上传文件目录
-├── avatar/               # 本地头像目录
-└── wwwroot/              # 前端静态文件（已构建）
-```
-
----
-
-## API 接口概览
-
-### 认证模块
-
-| 接口 | 说明 |
-|------|------|
-| `POST /api/auth/login` | 用户登录（支持密码/MFA） |
-| `POST /api/auth/register` | 用户注册 |
-| `POST /api/auth/logout` | 用户登出 |
-| `GET /api/auth/userinfo` | 获取当前登录用户信息 |
-| `POST /api/auth/refresh` | 刷新 Access Token |
-
-### 用户管理
-
-| 接口 | 说明 |
-|------|------|
-| `GET /api/user` | 获取用户列表（支持分页、搜索） |
-| `POST /api/user` | 创建用户 |
-| `PUT /api/user/{id}` | 更新用户信息 |
-| `DELETE /api/user/{id}` | 删除用户 |
-| `POST /api/user/import` | Excel 批量导入用户 |
-| `GET /api/user/export` | Excel 批量导出用户 |
-
-### 多因素认证
-
-| 接口 | 说明 |
-|------|------|
-| `POST /api/mfa/totp/setup` | 设置 TOTP MFA |
-| `POST /api/mfa/totp/verify` | 验证 TOTP 码 |
-| `POST /api/mfa/email/send` | 发送邮箱验证码 |
-| `POST /api/mfa/phone/send` | 发送短信验证码 |
-
-### FIDO2 / WebAuthn
-
-| 接口 | 说明 |
-|------|------|
-| `POST /api/fido2/register/begin` | 开始注册通行密钥 |
-| `POST /api/fido2/register/complete` | 完成通行密钥注册 |
-| `POST /api/fido2/login/begin` | 开始通行密钥登录 |
-| `POST /api/fido2/login/complete` | 完成通行密钥登录 |
-
-### OAuth 2.0 / OIDC
-
-| 接口 | 说明 |
-|------|------|
-| `GET /oauth/authorize` | OAuth 授权端点 |
-| `POST /oauth/token` | OAuth Token 端点 |
-| `GET /.well-known/openid-configuration` | OIDC Discovery 端点 |
-| `GET /.well-known/jwks.json` | JWKS 端点 |
-
-### SAML 2.0
-
-| 接口 | 说明 |
-|------|------|
-| `GET /saml/{groupName}/{clientId}/metadata` | SAML Metadata |
-| `POST /saml/{groupName}/{clientId}/sso` | SAML SSO 端点 |
-
-### CAS
-
-| 接口 | 说明 |
-|------|------|
-| `GET /cas/{groupName}/{clientId}/validate` | CAS 1.0 票据验证 |
-| `GET /cas/{groupName}/{clientId}/serviceValidate` | CAS 2.0 服务票据验证 |
-| `GET /cas/{groupName}/{clientId}/proxyValidate` | CAS 2.0 代理票据验证 |
-| `GET /cas/{groupName}/{clientId}/proxy` | CAS 代理票据获取 |
-| `POST /cas/{groupName}/{clientId}/samlValidate` | CAS SAML 验证 |
-
----
-
-## 部署指南
-
-### 初始用户名密码
-
-初始管理员账号：admin
-初始管理员密码：rootroot
-
-### 使用 Docker Compose（推荐）
+### 1. 启动服务（Docker Compose）
 
 ```bash
 git clone https://github.com/dacongda/auth-center-beta.git
 cd auth-center-beta
-docker compose up -d
 ```
 
-此命令将依次启动以下服务：
-
-| 服务 | 说明 | 端口 |
-|------|------|------|
-| hui-pass | HuiPass 主服务 | `8080` |
-| postgres-auth | PostgreSQL 17 数据库 | 默认不暴露，可取消注释 |
-| redis-auth | Redis Stack（缓存 + 会话） | 默认不暴露 |
-
-> 启动后可通过 `http://localhost:8080` 访问 HuiPass。
-
-### 手动部署
-
-**环境要求：**
-
-- .NET 10 SDK
-- PostgreSQL 16+
-- Redis (推荐 Redis Stack)
-- Node.js 23+（如需要修改前端）
-- pnpm
+> [!IMPORTANT]
+> 默认配置将 `8080` 端口开放到所有网络接口。仅在本机试用时，请在启动前将 [`docker-compose.yaml`](./docker-compose.yaml) 中的 `0.0.0.0:8080:8080` 改为 `127.0.0.1:8080:8080`。
 
 ```bash
-# 克隆项目（含前端子模块）
-git clone --recurse-submodules https://github.com/dacongda/auth-center-beta.git
-
-# 后端
-# 1. 配置 appsettings.json 中的数据库和 Redis 连接字符串
-# 2. 运行数据库迁移（启动时自动执行）或手动：
-dotnet ef database update
-# 3. 启动后端
-dotnet run --project AuthCenter.csproj
-
-# 前端（可选，后端已包含构建好的前端文件）
-cd ui
-pnpm install
-pnpm run dev:naive
+docker compose up -d --build
+docker compose ps
 ```
 
-### 环境配置
+`--build` 从本地源码构建主服务。Docker 和 GitHub Actions 使用同一份 [Dockerfile](./Dockerfile)，从 [web/](./web/) 构建前端，将 `web/dist/` 复制到镜像的 `/app/wwwroot/`，无需初始化旧版子模块。如需直接使用已发布镜像，运行 `docker compose pull hui-pass` 和 `docker compose up -d --no-build`。
 
-核心配置项（通过 `appsettings.json` 或环境变量）：
+| 服务名 | 镜像 | 用途 | 端口 |
+| --- | --- | --- | --- |
+| `hui-pass` | `dacongda/auth-center-beta:master` | HuiPass 主服务（前端界面 + API） | `8080`（默认映射 `0.0.0.0:8080:8080`） |
+| `postgres-auth` | `postgres:17` | PostgreSQL 数据库（持久化至 `./data/postgres`） | 默认不对外暴露 |
+| `redis-auth` | `redis/redis-stack:latest` | Redis 会话与临时票据存储 | 默认不对外暴露 |
+
+服务启动后会自动执行 EF Core 数据库迁移，并在空库时初始化默认群组（`built-in`）、默认应用（`default`）、默认签名证书、内置图形验证码及初始管理员账号。
+
+### 2. 首次登录
+
+在浏览器访问 [http://localhost:8080](http://localhost:8080)，使用初始管理员账号登录：
+
+- **用户名**：`admin`
+- **密码**：`rootroot`
+
+### 3. 安全与生产部署提示
+
+- **立即修改默认凭据**：首次登录后立即修改管理员密码。非本地部署应在首次初始化数据库前同步修改 `POSTGRES_PASSWORD` 和 `ConnectionStrings__UserContext` 中的密码。
+- **启用 HTTPS**：生产环境应通过反向代理或 TLS 终止提供 HTTPS；WebAuthn / 通行密钥与安全 SSO 接入均依赖 HTTPS。
+- **固定公开访问地址**：通过环境变量 `ServerStrings__FrontEndUrl` 设置对外访问的完整基础地址（如 `https://auth.example.com`），确保 OIDC `issuer`、SAML 元数据及回调地址一致。
+- **配置可信反向代理**：若位于非本机反向代理之后，需配置 `ReverseProxy__KnownProxies__0`（及更多索引）以信任代理 IP，确保 `X-Forwarded-For` / `X-Forwarded-Proto` 与按来源 IP 限流生效。
+- **持久化上传目录与容器权限**：`docker-compose.yaml` 默认未挂载 `/app/upload`；如使用本地存储保存头像或文件，请挂载持久卷或改用 S3 兼容存储。同时，上线前请按实际环境检查并收紧容器配置（例如 `redis-auth` 默认配置了 `privileged: true`）。
+
+---
+
+## 接入应用
+
+### 1. 在管理后台创建应用
+
+使用管理员账号登录控制台后，新建或编辑应用并确认以下配置：
+
+- **Client ID**（也是 SAML / CAS 路由标识）和 **Client Secret**（仅供服务端进行 OAuth / OIDC 令牌交换与校验）
+- **允许的回调地址**（OAuth `redirect_uri`、SAML ACS 与 CAS `service` 均按登记地址校验）
+- **允许登录的群组**、**作用域（Scopes）**与**签名证书**
+- **登录方式及外部身份源**（可选）
+
+### 2. OAuth 2.0 / OIDC
+
+| 端点 | 方法与路径 | 说明 |
+| --- | --- | --- |
+| Discovery | `GET /.well-known/openid-configuration` | 自动发现配置 |
+| JWKS | `GET /.well-known/jwks` | 公钥集合（RS / ES） |
+| 授权入口 | `GET /auth/login` | 浏览器跳转登录页，携带 OAuth/OIDC 查询参数 |
+| Token | `POST /api/oauth/token` | HTTP Basic 认证，表单传 `grant_type=authorization_code`、`code`、`redirect_uri`；使用 PKCE 时还需传 `code_verifier` |
+| UserInfo | `GET /api/user/userinfo` | Bearer 访问令牌必须包含 `openid` 作用域，`profile` 和 `email` 分别用于获取姓名和邮箱信息 |
+| Introspection | `POST /api/oauth/introspect`（别名 `/api/oauth/introspection`） | HTTP Basic 认证，检查 Access Token 状态 |
+
+> 当前版本未实现 `refresh_token` 授权类型及 RP 发起的登出（RP-initiated logout）。
+
+示例授权请求：
+
+```text
+https://auth.example.com/auth/login?response_type=code&client_id=YOUR_CLIENT_ID&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&scope=openid%20profile%20email&state=RANDOM_STATE
+```
+
+### 3. SAML 2.0
+
+| 端点 | 方法与路径 | 说明 |
+| --- | --- | --- |
+| IdP 元数据 | `GET /api/saml/metadata/{clientId}` | 返回 SAML 2.0 XML 元数据 |
+| SSO（HTTP-Redirect） | `GET /auth/login-saml/{clientId}` | Redirect 绑定入口 |
+| SSO（HTTP-POST） | `POST /api/saml/login-saml/{clientId}` | POST 绑定入口 |
+
+### 4. CAS
+
+| 端点 | 方法与路径 | 说明 |
+| --- | --- | --- |
+| 登录入口 | `GET /auth/login-cas/{clientId}?service=YOUR_SERVICE_URL` | CAS 登录页入口 |
+| CAS 1.0 校验 | `GET /cas/{groupName}/{clientId}/validate` | 票据校验 |
+| CAS 2.0 校验 | `GET /cas/{groupName}/{clientId}/serviceValidate` | 服务票据校验 |
+| CAS 2.0 代理 | `GET /cas/{groupName}/{clientId}/proxyValidate`、`GET /cas/{groupName}/{clientId}/proxy` | 代理票据校验与签发 |
+| CAS 3.0 校验 | `GET /cas/{groupName}/{clientId}/p3/serviceValidate`、`GET /cas/{groupName}/{clientId}/p3/proxyValidate` | CAS 3.0 校验端点 |
+| CAS SAML 校验 | `POST /cas/{groupName}/{clientId}/samlValidate` | SAML 1.1 票据校验 |
+
+> 在 `Development` 环境下，可通过 `/swagger` 查看完整的管理端 API 文档。
+
+---
+
+## 配置与本地开发
+
+### 核心配置项
+
+可通过 `appsettings.json`、`appsettings.Development.json`（已被 `.gitignore` 忽略）或环境变量（嵌套键使用 `__` 分隔）配置：
 
 ```json
 {
   "ConnectionStrings": {
-    "UserContext": "Host=localhost;Username=root;Password=123456;Database=hui_pass",
+    "UserContext": "Host=localhost;Username=postgres;Password=CHANGE_ME;Database=hui_pass",
     "RedisContext": "localhost:6379"
   },
   "ServerStrings": {
-    "ServerName": "HuiPass"
+    "ServerName": "HuiPass",
+    "DefaultDN": "CN=HuiPass",
+    "FrontEndUrl": ""
   },
-  "baseDir": "./upload",
+  "ReverseProxy": {
+    "KnownProxies": []
+  },
+  "baseDir": "./upload"
 }
 ```
 
----
+- `ConnectionStrings:UserContext`（必填）：PostgreSQL 连接字符串。
+- `ConnectionStrings:RedisContext`（必填）：Redis 连接字符串（支持指定 `defaultDatabase`，未指定时默认使用 DB 0）。
+- `ServerStrings:ServerName`：Session Cookie 名称前缀与 WebAuthn Relying Party 名称。
+- `ServerStrings:DefaultDN`：新建证书时的默认主题名称（DN）。
+- `ServerStrings:FrontEndUrl`：公开基础 URL；留空时回退为当前请求的 `Scheme://Host`。前后端分开开发时设为 `http://localhost:5889`。
+- `ReverseProxy:KnownProxies`：可信反向代理 IP 列表。
+- `baseDir`：本地上传文件根目录（默认 `./upload`，静态映射路径为 `/api/static`）。
 
-## 快速上手
+### 本地源码运行与构建
 
-### 1. 注册应用
+**环境要求**：
 
-登录 HuiPass 管理后台，创建一个新应用：
+- .NET 10 SDK
+- PostgreSQL（Compose 使用 17）
+- Redis
+- Node.js 22.18+（22.x）或 24.x 与 pnpm 10（仅构建或开发前端时需要）
 
-- 指定应用名称、Client ID 和 Client Secret
-- 配置回调地址
-- 选择支持的登录方式
-- 自定义登录页主题样式
-- 配置需要接入的第三方身份提供者
-
-### 2. 接入 OAuth 2.0 / OIDC
-
-```
-授权端点：http://your-domain/oauth/authorize
-Token 端点：http://your-domain/oauth/token
-Discovery 端点：http://your-domain/.well-known/openid-configuration
-
-示例授权请求：
-http://your-domain/oauth/authorize?
-  response_type=code&
-  client_id=YOUR_CLIENT_ID&
-  redirect_uri=YOUR_REDIRECT_URI&
-  scope=openid profile email
+```bash
+# 1. 克隆仓库（已包含前端）
+git clone https://github.com/dacongda/auth-center-beta.git
+cd auth-center-beta
 ```
 
-### 3. 接入 SAML 2.0
-
-```
-Metadata 端点：http://your-domain/saml/{groupName}/{clientId}/metadata
-SSO 端点：http://your-domain/saml/{groupName}/{clientId}/sso
-```
-
-### 4. 接入 CAS
-
-```
-验证端点：http://your-domain/cas/{groupName}/{clientId}/validate
-服务验证端点：http://your-domain/cas/{groupName}/{clientId}/serviceValidate
+```bash
+# 2. 启动后端（请先配置 PostgreSQL 与 Redis 连接字符串）
+# 默认 http 配置监听 http://localhost:5195，Development 模式下提供 /swagger
+dotnet run --project AuthCenter.csproj --launch-profile http
 ```
 
----
+```bash
+# 3. 启动前端开发服务（另一个终端，从仓库根目录执行）
+# 默认监听 5889 端口，并将 /api、/cas、/.well-known 代理至 http://localhost:5195
+cd web
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+从仓库根目录执行以下任一方式。`wwwroot/` 不纳入 Git，容器构建也不会读取本地静态产物。
+
+```bash
+# 方式 A：构建前端静态文件并由后端托管
+bash build.sh
+dotnet run --project AuthCenter.csproj --launch-profile http
+```
+
+```bash
+# 方式 B：使用 Dockerfile 一体化构建前后端镜像
+docker build -t huipass .
+```
+
+### 技术栈
+
+| 层级 | 技术 |
+| --- | --- |
+| 后端运行时 | .NET 10 (ASP.NET Core) |
+| 数据库与 ORM | PostgreSQL + Entity Framework Core 10 (Npgsql) |
+| 缓存与会话 | Redis (StackExchange.Redis) |
+| 前端 | Vue 3 + Naive UI + Vite + pnpm（独立工程 `web/`） |
+| 认证与安全库 | BCrypt.Net-Next、Microsoft.IdentityModel.Tokens / JWT、Fido2、Otp.NET |
+| 其他组件 | MailKit、NPOI、SkiaSharp、AWSSDK.S3 |
+
+## 界面预览
+
+| 登录页 | 工作台 | 账户设置 |
+| :---: | :---: | :---: |
+| [![登录页](./web/docs/screenshots/login-page.png)](./web/docs/screenshots/login-page.png) | [![工作台](./web/docs/screenshots/workspace.png)](./web/docs/screenshots/workspace.png) | [![账户设置](./web/docs/screenshots/account-center-basic-info.png)](./web/docs/screenshots/account-center-basic-info.png) |
 
 ## 项目状态
 
-HuiPass 目前处于 **Beta** 阶段。API 接口和数据库结构可能在版本间发生变更。生产环境使用请自行评估风险。
-
----
-
-## 开源协议
-
-本项目使用 [MIT License](LICENSE) 开源协议。
-
----
+HuiPass 目前处于 **Beta** 阶段。API 接口、配置项与数据库结构可能在版本间调整；升级前请先备份数据库，并在投入生产前自行评估风险。
 
 ## 相关链接
 
-- 前端仓库：[auth-center-beta-ui](https://github.com/dacongda/auth-center-beta-ui)
+- [前端开发与测试说明](./web/README.md)
 - Docker Hub：[dacongda/auth-center-beta](https://hub.docker.com/r/dacongda/auth-center-beta)
 
----
+## 开源协议
 
-<div align="center">
-  <p>🤖 使用 <a href="https://claude.com/claude-code">Claude Code</a> 生成</p>
-</div>
+本项目基于 [Apache License 2.0](./LICENSE) 开源。
