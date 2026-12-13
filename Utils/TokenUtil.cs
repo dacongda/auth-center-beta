@@ -1,4 +1,4 @@
-﻿using AuthCenter.Models;
+using AuthCenter.Models;
 using Microsoft.IdentityModel.Tokens;
 using Newtonsoft.Json;
 using System.IdentityModel.Tokens.Jwt;
@@ -15,19 +15,22 @@ namespace AuthCenter.Utils
             public string? RefreshToken;
         }
 
-        public static JwtTokenPack GenerateCodeToken(string tokenId, Cert cert, User user, Application application, string url, string scopes, string? nonce)
+        public static JwtTokenPack GenerateCodeToken(string tokenId, Cert cert, User user, Application application, string url, string scopes, string? nonce,
+            bool includeIdToken = true, bool includeAccessToken = true, bool includeRefreshToken = false)
         {
-            var scopeList = scopes.Split(' ');
-            var allowedScope = application.Scopes?.Intersect(scopeList).ToArray() ?? [];
+            if (!includeIdToken && !includeAccessToken && !includeRefreshToken) return new JwtTokenPack();
 
-            var certKey = cert.ToSecurityKey();
+            var scopeList = scopes.Split(' ');
+            var allowedScope = (application.Scopes ?? []).Append("openid").Intersect(scopeList).ToArray();
+
+            var certKey = ProtocolKeys.CreateSigningKey(cert);
             var signingCredentials = new SigningCredentials(certKey, $"{cert.CryptoAlgorithm}{cert.CryptoSHASize}");
 
             return new JwtTokenPack
             {
-                IdToken = GenerateIdToken($"{tokenId}-id_token", user, application, signingCredentials, allowedScope, url, nonce),
-                AccessToken = GenerateToken($"{tokenId}-access_token", user, application, signingCredentials, "access_token", allowedScope, url, nonce),
-                RefreshToken = GenerateToken($"{tokenId}-refresh_token", user, application, signingCredentials, "refresh_token", allowedScope, url, nonce)
+                IdToken = includeIdToken ? GenerateIdToken($"{tokenId}-id_token", user, application, signingCredentials, allowedScope, url, nonce) : null,
+                AccessToken = includeAccessToken ? GenerateToken($"{tokenId}-access_token", user, application, signingCredentials, "access_token", allowedScope, url, nonce) : null,
+                RefreshToken = includeRefreshToken ? GenerateToken($"{tokenId}-refresh_token", user, application, signingCredentials, "refresh_token", allowedScope, url, nonce) : null
             };
         }
 
@@ -35,6 +38,7 @@ namespace AuthCenter.Utils
         {
             var claims = new List<Claim> {
                 new ("sub", user.Id),
+                new ("security_stamp", user.SecurityStamp),
                 new ("jti", tokenId),
                 new ("azp", application.ClientId ?? ""),
                 new ("token_type", "id_token"),
@@ -76,7 +80,8 @@ namespace AuthCenter.Utils
         public static string GenerateToken(string tokenId, User user, Application application, SigningCredentials signingCredentials, string tokenType, string[] scopes, string url, string? nonce)
         {
             var claims = new List<Claim> {
-                new ("sub", user.Id) ,
+                new ("sub", user.Id),
+                new ("security_stamp", user.SecurityStamp),
                 new ("jti", tokenId),
                 new ("scope", string.Join(" ",scopes)),
                 new ("token_type", tokenType),
@@ -110,6 +115,15 @@ namespace AuthCenter.Utils
             return new JwtSecurityTokenHandler().WriteToken(jwtToken);
         }
 
+        /// <summary>Do not split on '-': authorization codes and GUIDs can themselves contain hyphens.</summary>
+        public static string? GetTokenId(string jti, string tokenType)
+        {
+            if (tokenType is not ("access_token" or "id_token" or "refresh_token")) return null;
+            var suffix = $"-{tokenType}";
+            return jti.EndsWith(suffix, StringComparison.Ordinal) && jti.Length > suffix.Length
+                ? jti[..^suffix.Length] : null;
+        }
+
         public static ClaimsPrincipal ValidateToken(string token, Application? app, string url)
         {
             if (app == null)
@@ -122,13 +136,16 @@ namespace AuthCenter.Utils
                 throw new ArgumentNullException("Cert not exist");
             }
 
-            var parsedSk = app.Cert.ToSecurityKey();
+            var parsedSk = ProtocolKeys.CreatePublicKey(app.Cert);
 
             var validateParameter = new TokenValidationParameters()
             {
                 ValidateLifetime = true,
                 ValidateAudience = true,
-                ValidateIssuer = false,
+                ValidateIssuer = true,
+                RequireSignedTokens = true,
+                RequireExpirationTime = true,
+                ValidAlgorithms = [$"{app.Cert.CryptoAlgorithm}{app.Cert.CryptoSHASize}"],
                 ValidateIssuerSigningKey = true,
                 ValidIssuer = url,
                 ValidAudience = app.ClientId,
@@ -136,7 +153,8 @@ namespace AuthCenter.Utils
                 ClockSkew = TimeSpan.Zero//校验过期时间必须加此属性
             };
 
-            return new JwtSecurityTokenHandler().ValidateToken(token, validateParameter, out SecurityToken validatedToken);
+            return new JwtSecurityTokenHandler { MapInboundClaims = false }
+                .ValidateToken(token, validateParameter, out _);
         }
     }
 }

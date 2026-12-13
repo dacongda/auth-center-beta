@@ -1,4 +1,5 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
+using AuthCenter.Services;
 using AuthCenter.Utils;
 using AuthCenter.ViewModels;
 using Microsoft.AspNetCore.Mvc;
@@ -22,8 +23,8 @@ namespace AuthCenter.Controllers
         {
             var url = Request.Scheme + "://" + Request.Host.Value;
 
-            var rawClientId = clientId.Split("-")[0];
-            var application = _authCenterDbContext.Application.Where(app => app.ClientId == rawClientId).Include(app => app.Cert).FirstOrDefault();
+            var (application, _) = LoginApplicationRoute.Resolve(_authCenterDbContext.Application.AsNoTracking()
+                .Include(app => app.Cert), _authCenterDbContext.Group.AsNoTracking(), clientId);
             if (application == null)
             {
                 return new NotFoundResult();

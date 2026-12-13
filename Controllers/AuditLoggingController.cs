@@ -1,4 +1,4 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
 using AuthCenter.ViewModels;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -16,17 +16,31 @@ namespace AuthCenter.Controllers
         [Authorize(Roles = "admin")]
         public async Task<JSONResult> GetUserSessionList(int page, int pageSize)
         {
-            var sessionList = await _authCenterDbContext.UserSessions.Where(us => us.LoginType == "login").OrderByDescending(s => s.ExpiredAt).Skip((page - 1) * pageSize).Take(pageSize).ToListAsync();
-            var count = await _authCenterDbContext.Application.CountAsync();
+            if (page < 1 || pageSize is < 1 or > 200 || (long)(page - 1) * pageSize > int.MaxValue)
+                return JSONResult.ResponseError("分页参数无效");
+            var sessions = _authCenterDbContext.UserSessions.AsNoTracking().Where(us => us.LoginType == "login");
+            var count = await sessions.CountAsync();
+            var sessionList = await sessions.OrderByDescending(s => s.ExpiredAt).ThenBy(s => s.SessionId)
+                .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync();
             return JSONResult.ResponseList(sessionList, count);
         }
 
         [HttpGet("getMySessionList", Name = "GetMySessionList")]
         [Authorize(Roles = "admin,user")]
-        public async Task<JSONResult> GetMySessionList(int page, int pageSize)
+        public async Task<JSONResult> GetMySessionList(int page = 1, int pageSize = 0)
         {
-            var sessionList = await _authCenterDbContext.UserSessions.Where(us => us.LoginType == "login" && us.UserId == User.Identity!.Name).OrderByDescending(s => s.ExpiredAt).ToListAsync();
-            return JSONResult.ResponseOk(sessionList);
+            var sessions = _authCenterDbContext.UserSessions.AsNoTracking()
+                .Where(us => us.LoginType == "login" && us.UserId == User.Identity!.Name)
+                .OrderByDescending(s => s.ExpiredAt).ThenBy(s => s.SessionId).AsQueryable();
+            // The session management view requests all sessions; the dashboard only needs a preview.
+            if (pageSize < 0) return JSONResult.ResponseError("分页参数无效");
+            if (pageSize > 0)
+            {
+                if (page < 1 || (long)(page - 1) * pageSize > int.MaxValue)
+                    return JSONResult.ResponseError("分页参数无效");
+                sessions = sessions.Skip((page - 1) * pageSize).Take(pageSize);
+            }
+            return JSONResult.ResponseOk(await sessions.ToListAsync());
         }
     }
 }

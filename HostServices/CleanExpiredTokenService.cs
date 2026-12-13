@@ -1,45 +1,63 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
 using Microsoft.EntityFrameworkCore;
-using System.Threading;
 
-namespace AuthCenter.HostServices
+namespace AuthCenter.HostServices;
+
+public class CleanExpiredTokenService : BackgroundService
 {
-    public class CleanExpiredTokenService(IServiceScopeFactory scopeFactory, ILogger<CleanExpiredTokenService> logger) : IHostedService, IDisposable
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly ILogger<CleanExpiredTokenService> _logger;
+    private readonly TimeSpan _interval;
+
+    public CleanExpiredTokenService(IServiceScopeFactory scopeFactory, ILogger<CleanExpiredTokenService> logger)
+        : this(scopeFactory, logger, TimeSpan.FromHours(2)) { }
+
+    // A short interval and an overridden single round allow offline tests without a database.
+    protected CleanExpiredTokenService(IServiceScopeFactory scopeFactory, ILogger<CleanExpiredTokenService> logger, TimeSpan interval)
     {
-        private readonly ILogger<CleanExpiredTokenService> _logger = logger;
-        private Timer? _timer = null;
+        _scopeFactory = scopeFactory;
+        _logger = logger;
+        _interval = interval;
+    }
 
-        public Task StartAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        _logger.LogInformation("Clean expired session service is running.");
+        using var timer = new PeriodicTimer(_interval);
+        try
         {
-            
-            //context.Database.EnsureCreated(stoppingToken);
-
-            _logger.LogInformation("Clean expired session service is running.");
-            _timer = new Timer(CleanExpiredToken, null, TimeSpan.Zero, TimeSpan.FromHours(2));
-            return Task.CompletedTask;
+            // Preserve the immediate first cleanup, then await every round before the next tick.
+            do
+            {
+                stoppingToken.ThrowIfCancellationRequested();
+                try
+                {
+                    await CleanExpiredTokensAsync(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception exception)
+                {
+                    _logger.LogError(exception, "Failed to clean expired session tokens; the next scheduled round will retry.");
+                }
+            } while (await timer.WaitForNextTickAsync(stoppingToken));
         }
-
-        private async void CleanExpiredToken(object? state)
-        {
-            using var scope = scopeFactory.CreateScope();
-            using var context = scope.ServiceProvider.GetRequiredService<AuthCenterDbContext>();
-            _logger.LogInformation("cleaning expired session token");
-            var count = await context!.UserSessions.Where(us => us.ExpiredAt < DateTimeOffset.UtcNow).ExecuteDeleteAsync();
-            _logger.LogInformation("{count} Session has been cleaned", count);
-        }
-
-        public Task StopAsync(CancellationToken stoppingToken)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+        finally
         {
             _logger.LogInformation("Clean expired session service is stopping.");
-
-            _timer?.Change(Timeout.Infinite, 0);
-
-            return Task.CompletedTask;
         }
+    }
 
-        public void Dispose()
-        {
-            _timer?.Dispose();
-        }
+    protected virtual async Task CleanExpiredTokensAsync(CancellationToken cancellationToken)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<AuthCenterDbContext>();
+        _logger.LogInformation("cleaning expired session token");
+        var count = await context.UserSessions.Where(us => us.ExpiredAt < DateTimeOffset.UtcNow)
+            .ExecuteDeleteAsync(cancellationToken);
+        _logger.LogInformation("{count} Session has been cleaned", count);
     }
 }

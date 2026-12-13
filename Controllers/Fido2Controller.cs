@@ -1,5 +1,6 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
 using AuthCenter.Models;
+using AuthCenter.Services;
 using AuthCenter.Utils;
 using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
@@ -10,19 +11,27 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
 using System.Text;
+using System.Text.Json;
+using StackExchange.Redis;
 
 namespace AuthCenter.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
     [Authorize(Roles = "admin,user")]
-    public class Fido2Controller(AuthCenterDbContext authCenterDbContext, IDistributedCache cache, IConfiguration configuration, ILogger<Fido2Controller> logger, IWebHostEnvironment env) : Controller
+    public class Fido2Controller(AuthCenterDbContext authCenterDbContext, IDistributedCache cache, IConfiguration configuration, ILogger<Fido2Controller> logger, IWebHostEnvironment env, IDatabase redis) : Controller
     {
         private readonly AuthCenterDbContext _authCenterDbContext = authCenterDbContext;
         private readonly IDistributedCache _cache = cache;
         private readonly ILogger<Fido2Controller> _logger = logger;
         private readonly IConfiguration _configuration = configuration;
         private readonly IWebHostEnvironment _environment = env;
+        private sealed record PasskeyRequestState(string Options, string SessionId, string UserId = "", string SecurityStamp = "");
+        private PasskeyRequestState? ReadState(string? value)
+        {
+            try { return value is null ? null : JsonSerializer.Deserialize<PasskeyRequestState>(value); }
+            catch (JsonException) { return null; }
+        }
 
         private Fido2 GetFido2()
         {
@@ -36,8 +45,8 @@ namespace AuthCenter.Controllers
 
             var config = new Fido2Configuration
             {
-                ServerDomain = new Uri(requestUrl).Host,
-                ServerName = _configuration.GetSection("ServerStrings")["ServerName"] ?? "AuthCenter",
+                RPID = new Uri(requestUrl).Host,
+                RPName = _configuration.GetSection("ServerStrings")["ServerName"] ?? "AuthCenter",
                 Origins = origins,
                 TimestampDriftTolerance = 300000,
             };
@@ -63,7 +72,7 @@ namespace AuthCenter.Controllers
             var authenticatiorSelection = new AuthenticatorSelection
             {
                 ResidentKey = ResidentKeyRequirement.Preferred,
-                UserVerification = UserVerificationRequirement.Preferred,
+                UserVerification = UserVerificationRequirement.Required,
             };
 
             var exts = new AuthenticationExtensionsClientInputs()
@@ -90,7 +99,7 @@ namespace AuthCenter.Controllers
             });
 
             var optionId = "WebAuthn:Options:" + Guid.NewGuid().ToString("N");
-            _cache.SetString(optionId, options.ToJson(), new DistributedCacheEntryOptions
+            _cache.SetString(optionId, JsonSerializer.Serialize(new PasskeyRequestState(options.ToJson(), HttpContext.Session.Id, dbUser!.Id, dbUser.SecurityStamp)), new DistributedCacheEntryOptions
             {
                 AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(2),
             });
@@ -105,13 +114,13 @@ namespace AuthCenter.Controllers
         [HttpPost("createCredential", Name = "CreateCredential")]
         async public Task<JSONResult> CreateCredential(WebAuthnRequest<AuthenticatorAttestationRawResponse> attestationResponse)
         {
-            var optionStr = await _cache.GetStringAsync(attestationResponse.CacheOptionId);
-            if (optionStr == null)
-            {
-                return JSONResult.ResponseError("无此请求");
-            }
-            _ = _cache.RemoveAsync(attestationResponse.CacheOptionId);
-            var option = CredentialCreateOptions.FromJson(optionStr);
+            if (!attestationResponse.CacheOptionId.StartsWith("WebAuthn:Options:", StringComparison.Ordinal)) return JSONResult.ResponseError("无此请求");
+            var state = ReadState(await AtomicCache.ConsumeStringAsync(redis, attestationResponse.CacheOptionId));
+            var currentUser = HttpContext.Items["user"] as User;
+            if (state is null || currentUser is null || state.SessionId != HttpContext.Session.Id
+                || state.UserId != currentUser.Id || state.SecurityStamp != currentUser.SecurityStamp)
+                return JSONResult.ResponseError("请求已失效");
+            var option = CredentialCreateOptions.FromJson(state.Options);
             if (option == null)
             {
                 return JSONResult.ResponseError("无此请求");
@@ -141,8 +150,13 @@ namespace AuthCenter.Controllers
                 SignCount = credential.SignCount,
             };
 
+            await using var transaction = await _authCenterDbContext.Database.BeginTransactionAsync();
+            var locked = await _authCenterDbContext.User.Where(u => u.Id == currentUser.Id && u.SecurityStamp == state.SecurityStamp && !u.IsForbidden)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.SecurityStamp, state.SecurityStamp));
+            if (locked != 1) return JSONResult.ResponseError("用户状态已变化");
             _ = await _authCenterDbContext.WebAuthnCredential.AddAsync(storedCred);
             _ = await _authCenterDbContext.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             return JSONResult.ResponseOk(storedCred);
         }
@@ -150,18 +164,26 @@ namespace AuthCenter.Controllers
         private async Task<bool> IsCredentialUniqueToUser(IsCredentialIdUniqueToUserParams args, CancellationToken cancellationToken)
         {
             var base64Id = Convert.ToBase64String(args.CredentialId);
-            var count = await _authCenterDbContext.WebAuthnCredential.Where(c => c.UserId == args.User.Name && c.Id == base64Id).CountAsync(cancellationToken: cancellationToken);
+            var count = await _authCenterDbContext.WebAuthnCredential.Where(c => c.Id == base64Id).CountAsync(cancellationToken: cancellationToken);
             return count == 0;
         }
 
         [HttpGet("getAssertionOptions", Name = "GetAssertion")]
         [AllowAnonymous]
-        async public Task<JSONResult> GetAssertionOptions(string? id)
+        public async Task<JSONResult> GetAssertionOptions(string? id, bool allowAlias = false)
         {
             var existingCredentials = new List<PublicKeyCredentialDescriptor>();
-            if (id is not null)
+            User? owner = null;
+            if (!string.IsNullOrWhiteSpace(id))
             {
-                var creds = await _authCenterDbContext.WebAuthnCredential.Where(c => c.UserId == id).ToListAsync();
+                // Login hints may be aliases. Account verification still uses an exact ID, and the
+                // challenge and the assertion below are always bound to the resolved subject ID.
+                var users = _authCenterDbContext.User.AsNoTracking();
+                owner = allowAlias
+                    ? UserLookupRules.UniqueAlias(await users.Where(UserLookupRules.ByAlias(id)).Take(2).ToListAsync())
+                    : await users.FirstOrDefaultAsync(UserLookupRules.ById(id));
+                if (owner is null || owner.IsForbidden) return JSONResult.ResponseError("用户不可用");
+                var creds = await _authCenterDbContext.WebAuthnCredential.AsNoTracking().Where(c => c.UserId == owner.Id).ToListAsync();
                 existingCredentials = (from cred in creds select cred.Descriptor).ToList();
             }
 
@@ -176,12 +198,12 @@ namespace AuthCenter.Controllers
             var options = fido2.GetAssertionOptions(new GetAssertionOptionsParams
             {
                 AllowedCredentials = existingCredentials,
-                UserVerification = UserVerificationRequirement.Preferred,
+                UserVerification = UserVerificationRequirement.Required,
                 Extensions = exts
             });
 
             var optionId = "WebAuthn:Assertion:" + Guid.NewGuid().ToString("N");
-            await _cache.SetStringAsync(optionId, options.ToJson(), new DistributedCacheEntryOptions
+            await _cache.SetStringAsync(optionId, JsonSerializer.Serialize(new PasskeyRequestState(options.ToJson(), HttpContext.Session.Id, owner?.Id ?? "", owner?.SecurityStamp ?? "")), new DistributedCacheEntryOptions
             {
                 AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(2),
             });
@@ -197,17 +219,12 @@ namespace AuthCenter.Controllers
         [AllowAnonymous]
         public async Task<JSONResult> CreateAssertion([FromBody] WebAuthnRequest<AuthenticatorAssertionRawResponse> clientResponse, CancellationToken cancellationToken)
         {
-            var optionJson = await _cache.GetStringAsync(clientResponse.CacheOptionId, cancellationToken);
-            if (optionJson == null)
-            {
-                return JSONResult.ResponseError("无此请求");
-            }
-
-            _ = _cache.RemoveAsync(clientResponse.CacheOptionId, cancellationToken);
-
+            if (!clientResponse.CacheOptionId.StartsWith("WebAuthn:Assertion:", StringComparison.Ordinal)
+                || clientResponse.AuthType is not (null or "" or "login" or "verify")) return JSONResult.ResponseError("请求类型错误");
+            var state = ReadState(await AtomicCache.ConsumeStringAsync(redis, clientResponse.CacheOptionId));
+            if (state is null || state.SessionId != HttpContext.Session.Id) return JSONResult.ResponseError("请求已失效");
             var fido2 = GetFido2();
-
-            var options = AssertionOptions.FromJson(optionJson);
+            var options = AssertionOptions.FromJson(state.Options);
             var credtId = Convert.ToBase64String(clientResponse.RequestValue.RawId);
 
             var cred = await _authCenterDbContext.WebAuthnCredential.FirstOrDefaultAsync(k => k.Id == credtId, cancellationToken);
@@ -216,12 +233,11 @@ namespace AuthCenter.Controllers
                 return JSONResult.ResponseError("无此证书");
             }
 
-            var user = await _authCenterDbContext.User.FirstAsync(u => u.Id == cred.UserId);
-
-            IsUserHandleOwnerOfCredentialIdAsync callback = static (args, cancellationToken) =>
-            {
-                return Task.FromResult(true);
-            };
+            var user = await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == cred.UserId && !u.IsForbidden, cancellationToken);
+            if (user is null || (state.UserId.Length > 0 && (state.UserId != user.Id || state.SecurityStamp != user.SecurityStamp)))
+                return JSONResult.ResponseError("用户或凭证不可用");
+            IsUserHandleOwnerOfCredentialIdAsync callback = (args, _) =>
+                Task.FromResult(args.UserHandle is null || args.UserHandle.Length == 0 || args.UserHandle.SequenceEqual(Encoding.UTF8.GetBytes(user.Id)));
 
             var res = await fido2.MakeAssertionAsync(new MakeAssertionParams
             {
@@ -232,12 +248,13 @@ namespace AuthCenter.Controllers
                 IsUserHandleOwnerOfCredentialIdCallback = callback,
             }, cancellationToken);
 
-            var cachePrefix = "WebAuthn:login:";
-            if (clientResponse.AuthType != null) cachePrefix = $"WebAuthn:{clientResponse.AuthType}:";
-
+            var affected = await _authCenterDbContext.WebAuthnCredential.Where(c => c.Id == cred.Id && c.SignCount == cred.SignCount)
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.SignCount, res.SignCount), cancellationToken);
+            if (affected != 1) return JSONResult.ResponseError("凭证状态已变化，请重新验证");
+            var cachePrefix = clientResponse.AuthType == "verify" ? "WebAuthn:verify:" : "WebAuthn:login:";
             var webAuthLoginId = Guid.NewGuid().ToString("N");
-            _logger.LogInformation(cachePrefix + webAuthLoginId);
-            await _cache.SetStringAsync(cachePrefix + webAuthLoginId, user.Id, new DistributedCacheEntryOptions
+            await _cache.SetStringAsync(cachePrefix + webAuthLoginId, JsonSerializer.Serialize(new CachedUser
+            { Id = user.Id, SecurityStamp = user.SecurityStamp, SessionId = HttpContext.Session.Id }), new DistributedCacheEntryOptions
             {
                 AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(2),
             }, token: cancellationToken);

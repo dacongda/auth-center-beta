@@ -1,4 +1,4 @@
-﻿namespace AuthCenter.ViewModels.Request
+namespace AuthCenter.ViewModels.Request
 {
     public class LoginUser
     {
@@ -24,6 +24,12 @@
     public class CachedUser
     {
         public string Id { get; set; } = "";
+        public string SecurityStamp { get; set; } = "";
+        public string SessionId { get; set; } = "";
+        public string LoginType { get; set; } = "";
+        public string FirstFactor { get; set; } = "";
+        public string RequestBinding { get; set; } = "";
+        public string[] AllowedMfa { get; set; } = [];
         public int LoginApplication { get; set; }
         public string LoginVia { get; set; } = "";
         public string Email { get; set; } = "";

@@ -1,6 +1,6 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
 using AuthCenter.Models;
-using AuthCenter.Providers.SMSProvider;
+using AuthCenter.Services;
 using AuthCenter.Utils;
 using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
@@ -8,276 +8,158 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
-using Microsoft.Extensions.Caching.StackExchangeRedis;
-using Newtonsoft.Json;
 using OtpNet;
+using StackExchange.Redis;
+using System.Security.Cryptography;
+using System.Text.Json;
 
-namespace AuthCenter.Controllers
+namespace AuthCenter.Controllers;
+
+[Route("api/[controller]")]
+[ApiController]
+[Authorize(Roles = "admin,user")]
+public class MfaController(IDistributedCache cache, AuthCenterDbContext db, IDatabase redis,
+    IVerificationCodeService codes, VerificationDeliveryService delivery) : Controller
 {
-    [Route("api/[controller]")]
-    [ApiController]
-    [Authorize(Roles = "admin,user")]
-    public class MfaController(IDistributedCache cache, AuthCenterDbContext authCenterDbContext) : Controller
+    public sealed record SetupState(string UserId, string SecurityStamp, string Type, string Secret,
+        string CodeId, string Destination, int ApplicationId, string VerifyTicketId);
+    public sealed class PreferredMfaRequest
     {
-        private readonly IDistributedCache _cache = cache;
-        private readonly AuthCenterDbContext _authCenterDbContext = authCenterDbContext;
+        public string PreferredMfa { get; set; } = "";
+        public string PreferedMfa { get; set; } = "";
+    }
 
-        [HttpPost("enableMfaSetup", Name = "EnableMfaSetup")]
-        public async Task<JSONResult> EnableMfaSetup(WebAuthnRequest<string> request)
+    private static CachedUser? ReadTicket(string? json)
+    {
+        try { return string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<CachedUser>(json); }
+        catch (JsonException) { return null; }
+    }
+
+    [HttpPost("enableMfaSetup", Name = "EnableMfaSetup")]
+    public async Task<JSONResult> EnableMfaSetup(WebAuthnRequest<string> request)
+    {
+        var user = HttpContext.Items["user"] as User;
+        var ticket = ReadTicket(await cache.GetStringAsync($"Auth:Verify:MFA:{request.CacheOptionId}"));
+        if (!MfaPolicy.IsCurrent(ticket, user) || ticket!.SessionId != HttpContext.Session.Id)
+            return JSONResult.ResponseError("认证失效，请重新验证身份");
+        var type = request.RequestValue == "TOTP" ? "TOTP" : VerificationCodeService.NormalizeType(request.RequestValue);
+        if (type.Length == 0) return JSONResult.ResponseError("不可用的MFA类型");
+        var id = Guid.NewGuid().ToString("N");
+        var destination = type == "Email" ? user!.Email ?? "" : type == "SMS" ? user!.Phone ?? "" : "";
+        var secret = type == "TOTP" ? Base32Encoding.ToString(KeyGeneration.GenerateRandomKey()) : "";
+        var codeId = "";
+        if (type != "TOTP")
         {
-            var userId = await _cache.GetStringAsync($"Auth:Verify:MFA:{request.CacheOptionId}");
-            if (userId != User.Identity!.Name)
-            {
-                return JSONResult.ResponseError("认证失效");
-            }
-
-            if (request.RequestValue == "TOTP")
-            {
-                byte[] key = KeyGeneration.GenerateRandomKey();
-
-                var base32String = Base32Encoding.ToString(key);
-                var base32Bytes = Base32Encoding.ToBytes(base32String);
-
-                var totpUri = new OtpUri(OtpType.Totp, base32Bytes, User.Identity.Name, issuer: "AuthCenter");
-                var mfaEnableId = Guid.NewGuid().ToString("N");
-
-                await _cache.SetStringAsync("mfa:enable:" + mfaEnableId, base32String, new DistributedCacheEntryOptions
-                {
-                    AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(300),
-                });
-
-                return JSONResult.ResponseOk(new { totpUri = totpUri.ToUri(), secret = base32String, mfaEnableId });
-            }
-            else if (request.RequestValue == "Email" || request.RequestValue == "SMS")
-            {
-                var mfaEnableId = Guid.NewGuid().ToString("N");
-                var random = new Random();
-                var code = random.Next(100000, 999999).ToString();
-
-                var curUser = HttpContext.Items["user"] as User;
-
-                var app = await _authCenterDbContext.Application.FindAsync(curUser!.LoginApplication);
-                if (app == null)
-                {
-                    return JSONResult.ResponseError("认证失效");
-                }
-
-                var providerItem = (from pItem in app.ProviderItems where pItem.Type == request.RequestValue select pItem).FirstOrDefault();
-                if (providerItem is null)
-                {
-                    return JSONResult.ResponseError("无相应提供商");
-                }
-
-                var provider = await _authCenterDbContext.Provider.FindAsync(providerItem.ProviderId);
-                if (provider == null)
-                {
-                    return JSONResult.ResponseError("无相应提供商");
-                }
-
-                var dest = request.RequestValue == "Email" ? curUser.Email : curUser.Phone;
-                if (dest == null)
-                {
-                    return JSONResult.ResponseError("目的地不存在");
-                }
-
-                var sended = await _cache.GetStringAsync($"verification:code:{dest}");
-                if (!String.IsNullOrEmpty(sended))
-                {
-                    return JSONResult.ResponseError("未过冷却期");
-                }
-
-                if (request.AuthType == "Email")
-                {
-                    var body = provider.Body!.Replace("%code%", code);
-                    if (!EmailUtils.SendEmail(provider.ConfigureUrl!, provider.Port!.Value, provider.EnableSSL!.Value,
-                        provider.ClientId!, provider.ClientSecret!, dest, provider.Subject!, body))
-                    {
-                        return JSONResult.ResponseError("发送失败");
-                    }
-                }
-                else
-                {
-                    var smsProvider = ISMSProvider.GetSMSProvider(provider);
-                    if (!await smsProvider.SendSMS(dest, [code]))
-                    {
-                        return JSONResult.ResponseError("发送失败");
-                    }
-                }
-
-                await _cache.SetStringAsync($"verification:code:{dest}", "1", new DistributedCacheEntryOptions
-                {
-                    AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(60),
-                });
-
-                await _cache.SetStringAsync("mfa:enable:" + mfaEnableId, $"{code}:{0}", new DistributedCacheEntryOptions
-                {
-                    AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(300),
-                });
-
-                return JSONResult.ResponseOk(new { mfaEnableId });
-            }
-
-            return JSONResult.ResponseError("未实现");
+            if (string.IsNullOrWhiteSpace(destination)) return JSONResult.ResponseError("请先绑定有效联系方式");
+            var app = await db.Application.FindAsync(user!.LoginApplication);
+            var item = app?.ProviderItems.FirstOrDefault(p => VerificationCodeService.NormalizeType(p.Type ?? "") == type);
+            var provider = item is null ? null : await db.Provider.FindAsync(item.ProviderId);
+            if (provider is null) return JSONResult.ResponseError("无相应提供商");
+            var result = await delivery.SendAsync(provider, new(HttpContext.Session.Id, type, destination, "EnableMfa", user.Id, app!.Id, user.SecurityStamp, id), HttpContext.RequestAborted);
+            if (!result.Success) return JSONResult.ResponseError(result.Error);
+            codeId = result.Id;
         }
-
-        [HttpPost("enableMfaVerify", Name = "EnableMfaVerify")]
-        public async Task<JSONResult> EnableMfaVerify(WebAuthnRequest<string> request)
+        var state = new SetupState(user!.Id, user.SecurityStamp, type, secret, codeId, destination, user.LoginApplication, request.CacheOptionId);
+        await cache.SetStringAsync($"mfa:enable:{HttpContext.Session.Id}:{id}", JsonSerializer.Serialize(state),
+            new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5) });
+        if (type == "TOTP")
         {
-            var user = HttpContext.Items["user"] as User;
-            if (user is null)
-            {
-                return JSONResult.ResponseError("用户获取失败");
-            }
-            var secret = await _cache.GetStringAsync($"mfa:enable:{request.CacheOptionId}");
-            if (String.IsNullOrEmpty(secret))
-            {
-                return JSONResult.ResponseError("认证失效");
-            }
-
-            if (request.AuthType == "TOTP")
-            {
-                byte[] bytes = Base32Encoding.ToBytes(secret);
-                var totp = new Totp(bytes);
-
-                long timeStampMatched;
-                if (!totp.VerifyTotp(request.RequestValue, out timeStampMatched, VerificationWindow.RfcSpecifiedNetworkDelay))
-                {
-                    return JSONResult.ResponseError("认证失效");
-                }
-
-                user.TotpSecret = secret;
-                user.EnableTotpMfa = true;
-            }
-            else if (request.AuthType == "Email" || request.AuthType == "SMS")
-            {
-                var res = secret.Split(':');
-                var validTime = Convert.ToInt32(res[1]);
-                var code = res[0];
-                if (Convert.ToInt32(validTime) >= 3)
-                {
-                    await _cache.RemoveAsync($"mfa:enable:{request.CacheOptionId}");
-                    return JSONResult.ResponseError("验证码失效");
-                }
-
-
-                if (code != request.RequestValue)
-                {
-                    await _cache.SetStringAsync($"mfa:enable:{request.CacheOptionId}", $"{code}:{validTime + 1}", new DistributedCacheEntryOptions
-                    {
-                        AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(300),
-                    });
-                    return JSONResult.ResponseError("认证失效");
-                }
-
-                if (request.AuthType == "Email") 
-                { user.EnableEmailMfa = true; }
-                else 
-                { user.EnablePhoneMfa = true; }
-            }
-
-            var recoveryCode = "";
-            if (String.IsNullOrEmpty(user.RecoveryCode))
-            {
-                recoveryCode = Guid.NewGuid().ToString();
-                recoveryCode += "-" + Guid.NewGuid().ToString();
-
-                recoveryCode = recoveryCode.ToUpper();
-                user.RecoveryCode = recoveryCode;
-            }
-
-
-            var effected = await _authCenterDbContext.User.Where(u => u.Id == user.Id).ExecuteUpdateAsync(
-                s => s.SetProperty(u => u.TotpSecret, user.TotpSecret)
-                .SetProperty(u => u.EnableTotpMfa, user.EnableTotpMfa)
-                .SetProperty(u => u.EnableEmailMfa, user.EnableEmailMfa)
-                .SetProperty(u => u.EnablePhoneMfa, user.EnablePhoneMfa)
-                .SetProperty(u => u.RecoveryCode, user.RecoveryCode));
-
-            if (effected == 0)
-            {
-                return JSONResult.ResponseError("更新未执行");
-            }
-
-            return JSONResult.ResponseOk(new
-            {
-                recoveryCode,
-            });
+            var uri = new OtpUri(OtpType.Totp, Base32Encoding.ToBytes(secret), user.Id, issuer: "AuthCenter");
+            return JSONResult.ResponseOk(new { totpUri = uri.ToUri(), secret, mfaEnableId = id });
         }
+        return JSONResult.ResponseOk(new { mfaEnableId = id });
+    }
 
-        [HttpPost("setPreferredMfa", Name = "SetPreferredMfa")]
-        public async Task<JSONResult> SetPreferredMfa([FromBody] dynamic data)
+    [HttpPost("enableMfaVerify", Name = "EnableMfaVerify")]
+    public async Task<JSONResult> EnableMfaVerify(WebAuthnRequest<string> request)
+    {
+        var user = HttpContext.Items["user"] as User;
+        var key = $"mfa:enable:{HttpContext.Session.Id}:{request.CacheOptionId}";
+        var json = await cache.GetStringAsync(key);
+        SetupState? state;
+        try { state = string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<SetupState>(json); }
+        catch (JsonException) { state = null; }
+        if (user is null || user.IsForbidden || state is null || state.UserId != user.Id || state.SecurityStamp != user.SecurityStamp
+            || state.Type != request.AuthType) return JSONResult.ResponseError("认证失效");
+        var valid = false;
+        if (state.Type == "TOTP")
         {
-            var user = HttpContext.Items["user"] as User;
-            if (user is null)
+            var attempts = (long)await redis.ScriptEvaluateAsync(
+                "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],300) end; return n",
+                [$"HuiPass:MfaSetupAttempts:{HttpContext.Session.Id}:{request.CacheOptionId}"]);
+            if (attempts <= 5)
             {
-                return JSONResult.ResponseError("用户获取失败");
+                try { valid = new Totp(Base32Encoding.ToBytes(state.Secret)).VerifyTotp(request.RequestValue, out _, VerificationWindow.RfcSpecifiedNetworkDelay); }
+                catch (ArgumentException) { valid = false; }
             }
-
-            dynamic dynParam = JsonConvert.DeserializeObject(Convert.ToString(data));
-            var preferedMfa = (string)dynParam.preferedMfa;
-
-            if (preferedMfa == "Email" && user.EnableEmailMfa || preferedMfa == "SMS" && user.EnablePhoneMfa || preferedMfa == "TOTP" && user.EnableTotpMfa)
-            {
-                var effected = await _authCenterDbContext.User.Where(u => u.Id == user.Id).ExecuteUpdateAsync(
-               s => s.SetProperty(u => u.PreferredMfaType, preferedMfa));
-
-                if (effected == 0)
-                {
-                    return JSONResult.ResponseError("更新未执行");
-                }
-
-                return JSONResult.ResponseOk();
-            }
-
-            return JSONResult.ResponseError("错误的MFA类型或未设置此MFA");
+            else await cache.RemoveAsync(key);
         }
+        else
+            valid = await codes.VerifyAsync(state.CodeId,
+                new(HttpContext.Session.Id, state.Type, state.Destination, "EnableMfa", user.Id, state.ApplicationId, user.SecurityStamp, request.CacheOptionId), request.RequestValue);
+        if (!valid) return JSONResult.ResponseError("验证码错误或已失效");
+        if (!await AtomicCache.RemoveStringIfEqualsAsync(redis, key, json!)) return JSONResult.ResponseError("认证请求已使用");
 
-        [HttpPost("disableMfaVerify", Name = "DisableMfaVerify")]
-        public async Task<JSONResult> DisableMfaVerify(WebAuthnRequest<string> request)
-        {
-            var user = HttpContext.Items["user"] as User;
-            if (user is null)
-            {
-                return JSONResult.ResponseError("用户获取失败");
-            }
+        var recoveryCode = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var recoveryHash = BCrypt.Net.BCrypt.HashPassword(recoveryCode);
+        var nextStamp = Guid.NewGuid().ToString("N");
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var affected = await db.User.Where(MfaWriteRules.CurrentAccount(user.Id, user.SecurityStamp)).ExecuteUpdateAsync(s => s
+            .SetProperty(u => u.TotpSecret, state.Type == "TOTP" ? state.Secret : user.TotpSecret)
+            .SetProperty(u => u.EnableTotpMfa, user.EnableTotpMfa || state.Type == "TOTP")
+            .SetProperty(u => u.EnableEmailMfa, user.EnableEmailMfa || state.Type == "Email")
+            .SetProperty(u => u.EnablePhoneMfa, user.EnablePhoneMfa || state.Type == "SMS")
+            .SetProperty(u => u.EmailVerified, user.EmailVerified || state.Type == "Email")
+            .SetProperty(u => u.PhoneVerified, user.PhoneVerified || state.Type == "SMS")
+            .SetProperty(u => u.PreferredMfaType, state.Type)
+            .SetProperty(u => u.RecoveryCode, recoveryHash)
+            .SetProperty(u => u.SecurityStamp, nextStamp));
+        if (affected != 1) return JSONResult.ResponseError("用户状态已变化，请重新登录");
+        await db.UserSessions.Where(s => s.UserId == user.Id).ExecuteDeleteAsync();
+        await transaction.CommitAsync();
+        await cache.RemoveAsync($"Auth:Verify:MFA:{state.VerifyTicketId}");
+        return JSONResult.ResponseOk(new { recoveryCode, requireReLogin = true }, "MFA已启用，请保存新的恢复代码并重新登录；旧恢复代码已失效");
+    }
 
-            var userId = await _cache.GetStringAsync($"Auth:Verify:MFA:{request.CacheOptionId}");
-            if (userId != User.Identity!.Name)
-            {
-                return JSONResult.ResponseError("认证失效");
-            }
+    [HttpPost("setPreferredMfa", Name = "SetPreferredMfa")]
+    public async Task<JSONResult> SetPreferredMfa(PreferredMfaRequest request)
+    {
+        var user = HttpContext.Items["user"] as User;
+        var preferred = request.PreferredMfa.Length > 0 ? request.PreferredMfa : request.PreferedMfa;
+        if (user is null || preferred == "RecoveryCode" || !MfaPolicy.AllowedFactors(user, "").Contains(preferred))
+            return JSONResult.ResponseError("错误的MFA类型或未启用此MFA");
+        var affected = await db.User.Where(MfaWriteRules.CurrentAccount(user.Id, user.SecurityStamp))
+            .ExecuteUpdateAsync(s => s.SetProperty(u => u.PreferredMfaType, preferred));
+        return affected == 1 ? JSONResult.ResponseOk() : JSONResult.ResponseError("用户状态已变化，请重新登录");
+    }
 
-            if (request.AuthType == "TOTP")
-            {
-                user.TotpSecret = "";
-                user.EnableTotpMfa = false;
-            }
-            else if (request.AuthType == "Email")
-            {
-                user.EnableEmailMfa = false;
-            }
-            else if (request.AuthType == "SMS")
-            {
-                user.EnablePhoneMfa = false;
-            }
-            else
-            {
-                return JSONResult.ResponseError("不可用的类型");
-            }
-
-            var effected = await _authCenterDbContext.User.Where(u => u.Id == user.Id).ExecuteUpdateAsync(
-                        s => s.SetProperty(u => u.TotpSecret, user.TotpSecret)
-                        .SetProperty(u => u.EnableTotpMfa, user.EnableTotpMfa)
-                        .SetProperty(u => u.EnableEmailMfa, user.EnableEmailMfa)
-                        .SetProperty(u => u.EnablePhoneMfa, user.EnablePhoneMfa));
-
-
-            if (effected == 0)
-            {
-                return JSONResult.ResponseError("更新未执行");
-            }
-
-            return JSONResult.ResponseOk();
-        }
+    [HttpPost("disableMfaVerify", Name = "DisableMfaVerify")]
+    public async Task<JSONResult> DisableMfaVerify(WebAuthnRequest<string> request)
+    {
+        var user = HttpContext.Items["user"] as User;
+        var key = $"Auth:Verify:MFA:{request.CacheOptionId}";
+        var json = await cache.GetStringAsync(key);
+        var ticket = ReadTicket(json);
+        if (!MfaPolicy.IsCurrent(ticket, user) || ticket!.SessionId != HttpContext.Session.Id)
+            return JSONResult.ResponseError("认证失效");
+        if (request.AuthType is not ("TOTP" or "Email" or "SMS")) return JSONResult.ResponseError("不可用的类型");
+        if (!await AtomicCache.RemoveStringIfEqualsAsync(redis, key, json!)) return JSONResult.ResponseError("认证请求已使用");
+        var type = request.AuthType;
+        var nextStamp = Guid.NewGuid().ToString("N");
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        // Every RHS reads the current row. A recovery code consumed after authentication stays consumed.
+        var affected = await db.User.Where(MfaWriteRules.CurrentAccount(user!.Id, user.SecurityStamp)).ExecuteUpdateAsync(s => s
+            .SetProperty(u => u.TotpSecret, u => u.EnableTotpMfa && type != "TOTP" ? u.TotpSecret : "")
+            .SetProperty(u => u.EnableTotpMfa, u => u.EnableTotpMfa && type != "TOTP")
+            .SetProperty(u => u.EnableEmailMfa, u => u.EnableEmailMfa && type != "Email")
+            .SetProperty(u => u.EnablePhoneMfa, u => u.EnablePhoneMfa && type != "SMS")
+            .SetProperty(u => u.RecoveryCode, MfaWriteRules.RecoveryCodeAfterDisable(type))
+            .SetProperty(u => u.PreferredMfaType, u => u.EnableTotpMfa && type != "TOTP" ? "TOTP"
+                : u.EnableEmailMfa && type != "Email" ? "Email" : u.EnablePhoneMfa && type != "SMS" ? "SMS" : "")
+            .SetProperty(u => u.SecurityStamp, nextStamp));
+        if (affected != 1) return JSONResult.ResponseError("用户状态已变化");
+        await db.UserSessions.Where(s => s.UserId == user.Id).ExecuteDeleteAsync();
+        await transaction.CommitAsync();
+        return JSONResult.ResponseOk(new { requireReLogin = true }, "MFA设置已修改，请重新登录");
     }
 }

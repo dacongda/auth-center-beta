@@ -1,18 +1,18 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
 using AuthCenter.Handler;
 using AuthCenter.Models;
 using AuthCenter.Providers.IdProvider;
 using AuthCenter.Utils;
 using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http.Extensions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.IdentityModel.Tokens;
-using Newtonsoft.Json;
+using StackExchange.Redis;
 using System.IdentityModel.Tokens.Jwt;
+using System.Text.Json;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -21,7 +21,7 @@ namespace AuthCenter.Controllers
 {
     [Controller]
     [Route("api/[controller]")]
-    public class OAuthController(IDistributedCache cache, AuthCenterDbContext authCenterDbContext, IConfiguration configuration) : Controller
+    public class OAuthController(IDistributedCache cache, AuthCenterDbContext authCenterDbContext, IConfiguration configuration, IDatabase database) : Controller
     {
         private readonly IDistributedCache _cache = cache;
         private readonly AuthCenterDbContext _authCenterDbContext = authCenterDbContext;
@@ -31,123 +31,109 @@ namespace AuthCenter.Controllers
 
         [HttpPost("token", Name = "Oauth token api")]
         [Authorize(AuthenticationSchemes = BasicAuthorizationHandler.BasicSchemeName, Roles = "app")]
-        public IActionResult Token(string code, string? grant_type, string? redirect_uri, string? scopes)
+        public async Task<IActionResult> Token([FromForm] string? code,
+            [FromForm(Name = "grant_type")] string? grantType,
+            [FromForm(Name = "redirect_uri")] string? redirectUri,
+            [FromForm(Name = "code_verifier")] string? codeVerifier,
+            [FromForm] string? scope, [FromForm(Name = "client_id")] string? clientId)
         {
-            Application? app = HttpContext.Items["application"] as Application;
-            if (app == null)
+            Response.Headers.CacheControl = "no-store";
+            Response.Headers.Pragma = "no-cache";
+            if (!Request.HasFormContentType || string.IsNullOrEmpty(code) || string.IsNullOrEmpty(grantType))
+                return OAuthError("invalid_request", "form code and grant_type are required");
+            if (grantType != "authorization_code")
+                return OAuthError("unsupported_grant_type", "only authorization_code is supported");
+
+            var app = HttpContext.Items["application"] as Application;
+            if (app?.ClientId is null || (clientId is not null && clientId != app.ClientId))
+                return OAuthError("invalid_client", "application not found or client_id mismatch");
+            if (app.Cert is null || app.AccessExpiredSecond <= 0 || app.ExpiredSecond <= 0)
+                return OAuthError("invalid_grant", "application token configuration is invalid");
+
+            var cacheKey = $"Login:OAuth:Code:{code}";
+            var serializedGrant = await _cache.GetStringAsync(cacheKey);
+            if (string.IsNullOrEmpty(serializedGrant))
+                return OAuthError("invalid_grant", "code invalid or expired");
+
+            OAuthAuthorizationCode? grant;
+            try
             {
-                Response.StatusCode = StatusCodes.Status400BadRequest;
-                return Json(new
-                {
-                    error = "invalid_grant",
-                    error_description = "application not found"
-                });
+                grant = JsonSerializer.Deserialize<OAuthAuthorizationCode>(serializedGrant);
+            }
+            catch (JsonException)
+            {
+                return OAuthError("invalid_grant", "code invalid or expired");
+            }
+            if (grant is null || !OAuthCodeRules.ValidateBindings(grant, app.ClientId, redirectUri, scope, codeVerifier)
+                || !OAuthCodeRules.ScopeSet(grant.Scope).IsSubsetOf((app.Scopes ?? []).Append("openid")))
+                return OAuthError("invalid_grant", "authorization code binding or verifier mismatch");
+
+            // Never authorize from a cached User snapshot: deletion, disabling and stamp rotation invalidate the grant.
+            var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group)
+                .FirstOrDefaultAsync(u => u.Id == grant.UserId);
+            if (user is null || !OAuthCodeRules.ValidateSubject(grant, user))
+                return OAuthError("invalid_grant", "authorization is no longer valid");
+
+            if (user.Group is not null)
+            {
+                var groupNames = user.Group.Name.Split('/');
+                var groupRoles = await _authCenterDbContext.Group.Where(g => groupNames.Contains(g.Name))
+                    .Select(g => g.DefaultRoles).AsNoTracking().ToArrayAsync();
+                user.Roles = (user.Roles ?? []).Concat(groupRoles.SelectMany(r => r)).Distinct().ToArray();
             }
 
-            var jwtInfos = _cache.GetString($"Login:OAuth:Code:{code}");
-            if (jwtInfos == null || jwtInfos == "")
+            var tokenPack = TokenUtil.GenerateCodeToken(code, app.Cert, user, app, RequestUrl, grant.Scope, grant.Nonce);
+            // Compare-and-delete is one Redis operation; parallel requests cannot both issue a token.
+            if (!await AtomicCache.RemoveStringIfEqualsAsync(database, cacheKey, serializedGrant))
+                return OAuthError("invalid_grant", "code invalid or expired");
+
+            await _cache.SetStringAsync($"Login:OAuth:Token:{code}", "1", new DistributedCacheEntryOptions
             {
-                Response.StatusCode = StatusCodes.Status400BadRequest;
-                return Json(new
-                {
-                    error = "invalid_grant",
-                    error_description = "code invalid or expired"
-                });
-            }
-
-            var loginInfo = new { nonce = "", state = "", user = new User { Name = "", Id = "" }, redirect_uri = "", codeChallenge = "", codeChallengeMethod = "" };
-            var parsedLoginInfo = JsonConvert.DeserializeAnonymousType(jwtInfos, loginInfo, new JsonSerializerSettings { MissingMemberHandling = MissingMemberHandling.Ignore });
-
-            if (parsedLoginInfo == null)
-            {
-                Response.StatusCode = StatusCodes.Status400BadRequest;
-                return Json(new
-                {
-                    error = "invalid_grant",
-                    error_description = "code invalid or expired"
-                });
-            }
-
-            if (string.IsNullOrEmpty(loginInfo.codeChallenge))
-            {
-                var codeVerifier = Request.Query["code_verifier"];
-                var codeChallengeMatch = false;
-                if (loginInfo.codeChallengeMethod == "plain" || loginInfo.codeChallenge is null)
-                {
-                    codeChallengeMatch = loginInfo.codeChallenge == codeVerifier;
-                }
-                else if (loginInfo.codeChallenge == "S256")
-                {
-                    var hashValue = SHA256.HashData(Encoding.UTF8.GetBytes(codeVerifier.ToString()));
-
-                    codeChallengeMatch = loginInfo.codeChallenge == Base64UrlTextEncoder.Encode(hashValue);
-                }
-
-                if (!codeChallengeMatch)
-                {
-                    Response.StatusCode = StatusCodes.Status400BadRequest;
-                    return Json(new
-                    {
-                        error = "invalid_request",
-                        error_description = "Code verifier incorrect"
-                    });
-                }
-            }
-
-            _cache.Remove($"Login:OAuth:Code:{code}");
-
-            //var cert = _authCenterDbContext.Cert.Where(cert => cert.Id == app.CertId).First();
-            if (app.Cert == null)
-            {
-                Response.StatusCode = StatusCodes.Status400BadRequest;
-                return Json(new
-                {
-                    error = "invalid_grant",
-                    error_description = "cert not found in application"
-                });
-            }
-
-            var tokenPack = TokenUtil.GenerateCodeToken(code, app.Cert, parsedLoginInfo.user, app, RequestUrl, scopes ?? "", parsedLoginInfo.nonce);
-
-            _cache.SetString($"Login:OAuth:Token:{code}", "1");
+                AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(Math.Max(app.AccessExpiredSecond, app.ExpiredSecond))
+            });
 
             return Json(new
             {
                 access_token = tokenPack.AccessToken,
-                refresh_token = tokenPack.RefreshToken,
                 id_token = tokenPack.IdToken,
                 token_type = "Bearer",
-                expires_in = app.ExpiredSecond,
+                expires_in = app.AccessExpiredSecond,
+                scope = grant.Scope
             });
         }
 
-        [HttpPost("introspection", Name = "Oauth introspection api")]
-        [Authorize(AuthenticationSchemes = BasicAuthorizationHandler.BasicSchemeName, Roles = "app")]
-        public async Task<IActionResult> Introspection(IntrospectionRequest request)
+        private JsonResult OAuthError(string error, string description)
         {
-            var application = HttpContext.Items["application"] as Application;
+            Response.StatusCode = StatusCodes.Status400BadRequest;
+            return Json(new { error, error_description = description });
+        }
 
-            var tokenObj = new JwtSecurityToken(request.Token);
+        [HttpPost("introspection", Name = "Oauth introspection api")]
+        [HttpPost("introspect")]
+        [Authorize(AuthenticationSchemes = BasicAuthorizationHandler.BasicSchemeName, Roles = "app")]
+        public async Task<IActionResult> Introspection([FromForm] string? token,
+            [FromForm(Name = "token_type_hint")] string? tokenTypeHint)
+        {
+            Response.Headers.CacheControl = "no-store";
             try
             {
-                var claims = TokenUtil.ValidateToken(request.Token, application, Request.GetDisplayUrl());
+                var app = HttpContext.Items["application"] as Application;
+                var claims = TokenUtil.ValidateToken(token ?? string.Empty, app, RequestUrl);
+                var jti = claims.FindFirstValue("jti") ?? string.Empty;
+                var tokenType = claims.FindFirstValue("token_type") ?? string.Empty;
+                // A hint is not trusted to select a cache key or bypass a token-type check.
+                var tokenId = TokenUtil.GetTokenId(jti, tokenType);
+                if (tokenId is null || tokenType != "access_token"
+                    || await _cache.GetStringAsync($"Login:OAuth:Token:{tokenId}") is null)
+                    return Json(new { active = false });
 
-                if (request.TokenTypeHint == "")
-                {
-                    request.TokenTypeHint = claims.FindFirst("token_type")!.Value;
-                }
+                var userId = claims.FindFirstValue("sub");
+                var stamp = claims.FindFirstValue("security_stamp");
+                var user = await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);
+                if (user is null || user.IsForbidden || string.IsNullOrEmpty(stamp) || stamp != user.SecurityStamp)
+                    return Json(new { active = false });
 
-                var jti = claims.FindFirstValue("jit") ?? "";
-
-                var cached = await _cache.GetStringAsync(jti.Replace($"-{request.TokenTypeHint}", ""));
-                if (cached == null)
-                {
-                    throw new Exception();
-                }
-
-                var issueAt = new DateTimeOffset(tokenObj.IssuedAt).ToUnixTimeSeconds();
-                var expiredAt = new DateTimeOffset(tokenObj.ValidTo).ToUnixTimeSeconds();
-
+                var tokenObj = new JwtSecurityToken(token);
                 return Json(new
                 {
                     active = true,
@@ -155,19 +141,16 @@ namespace AuthCenter.Controllers
                     aud = tokenObj.Audiences.FirstOrDefault(),
                     iss = tokenObj.Issuer,
                     jti,
-                    token_type = request.TokenTypeHint,
-                    iat = issueAt,
-                    nbf = issueAt,
-                    exp = expiredAt,
-                    scope = claims.FindFirstValue("scope"),
+                    token_type = "Bearer",
+                    iat = new DateTimeOffset(tokenObj.IssuedAt).ToUnixTimeSeconds(),
+                    nbf = new DateTimeOffset(tokenObj.ValidFrom).ToUnixTimeSeconds(),
+                    exp = new DateTimeOffset(tokenObj.ValidTo).ToUnixTimeSeconds(),
+                    scope = claims.FindFirstValue("scope")
                 });
             }
             catch
             {
-                return Json(new
-                {
-                    active = false
-                });
+                return Json(new { active = false });
             }
         }
 
@@ -194,17 +177,24 @@ namespace AuthCenter.Controllers
 
             var tempId = Guid.NewGuid().ToString("N");
 
-            await _cache.SetStringAsync($"Bind:OAuth:{tempId}", $"{challenge},{state}", new DistributedCacheEntryOptions
+            var oidcNonce = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32));
+            var stateValue = provider.SubType == "OIDC"
+                ? JsonSerializer.Serialize(new OidcAuthorizationState
+                {
+                    CodeVerifier = challenge,
+                    State = state,
+                    Nonce = oidcNonce,
+                    ClientId = provider.ClientId ?? string.Empty,
+                    RedirectUri = $"{RequestUrl}/auth/callback"
+                })
+                : $"{challenge},{state}";
+            await _cache.SetStringAsync($"Bind:OAuth:{tempId}", stateValue, new DistributedCacheEntryOptions
             {
                 AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(300)
             });
 
-            var responseType = provider.TokenType;
-            if (String.IsNullOrEmpty(responseType))
-            {
-                responseType = "code";
-            }
-
+            // For OAuth2, TokenType is the UserInfo Authorization scheme, not a response type.
+            var responseType = provider.SubType == "OIDC" && provider.TokenType == "id_token" ? "id_token" : "code";
             var isWeChat = provider.SubType == "WeChat";
             var authorizationEndpoint = isWeChat && string.IsNullOrWhiteSpace(provider.AuthEndpoint)
                 ? WeChat.DefaultAuthorizationEndpoint
@@ -220,7 +210,7 @@ namespace AuthCenter.Controllers
             {
                 [isWeChat ? "appid" : "client_id"] = provider.ClientId,
                 ["redirect_uri"] = $"{RequestUrl}/auth/callback",
-                ["response_type"] = isWeChat ? "code" : responseType
+                ["response_type"] = responseType
             };
 
             if (isWeChat)
@@ -233,7 +223,7 @@ namespace AuthCenter.Controllers
             else
             {
                 var challengeBytes = SHA256.HashData(Encoding.UTF8.GetBytes(challenge));
-                queryData["code_challenge"] = Base64UrlTextEncoder.Encode(challengeBytes);
+                queryData["code_challenge"] = Base64UrlEncoder.Encode(challengeBytes);
                 queryData["code_challenge_method"] = challengeMethod;
                 if (!string.IsNullOrWhiteSpace(provider.Scopes))
                 {
@@ -241,6 +231,7 @@ namespace AuthCenter.Controllers
                 }
             }
 
+            if (provider.SubType == "OIDC") queryData["nonce"] = oidcNonce;
             queryData.Add("state", state);
             redirectUrl.Query = await new FormUrlEncodedContent(queryData).ReadAsStringAsync();
 

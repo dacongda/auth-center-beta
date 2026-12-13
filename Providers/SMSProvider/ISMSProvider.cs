@@ -1,4 +1,4 @@
-﻿using AuthCenter.Models;
+using AuthCenter.Models;
 
 namespace AuthCenter.Providers.SMSProvider
 {
@@ -16,7 +16,7 @@ namespace AuthCenter.Providers.SMSProvider
             }
             else if (provider.SubType == "Twilio")
             {
-                return new Twilio(provider.ClientId ?? "", provider.ClientSecret ?? "", provider.AuthEndpoint,
+                return new Twilio(provider.ClientId ?? "", provider.ClientSecret ?? "", provider.AuthEndpoint ?? "",
                     provider.TokenEndpoint ?? "", provider.RegionId ?? "", provider.SceneId ?? "");
             }
 

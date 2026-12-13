@@ -1,12 +1,12 @@
 using AuthCenter.Data;
 using AuthCenter.Handler;
 using AuthCenter.HostServices;
+using AuthCenter.Services;
 using AuthCenter.ViewModels;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.FileProviders;
-using StackExchange.Redis;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.RateLimiting;
@@ -16,11 +16,8 @@ builder.Services.AddDbContext<AuthCenterDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("UserContext") ?? throw new InvalidOperationException("Connection string 'UserContext' not found."))
     .UseSnakeCaseNamingConvention());
 
-builder.Services.AddStackExchangeRedisCache(options =>
-{
-    options.Configuration = builder.Configuration.GetConnectionString("RedisContext");
-    options.InstanceName = "HuiPass";
-});
+builder.Services.AddAuthCenterRedis(builder.Configuration.GetConnectionString("RedisContext")
+    ?? throw new InvalidOperationException("Connection string 'RedisContext' not found."));
 
 // Add services to the container.
 builder.Services.AddAuthentication(config =>
@@ -60,15 +57,17 @@ builder.Services.AddSession(options =>
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options => options.CustomSchemaIds(x => x.FullName));
 builder.Services.AddSingleton<IHttpContextAccessor, HttpContextAccessor>();
-builder.Services.AddSingleton(ConnectionMultiplexer.Connect(builder.Configuration.GetConnectionString("RedisContext") ?? "").GetDatabase(0));
 
+
+builder.Services.AddSingleton<IVerificationCodeService, VerificationCodeService>();
+builder.Services.AddScoped<VerificationDeliveryService>();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownIPNetworks.Clear();
-    options.KnownProxies.Clear();
+    foreach (var proxy in builder.Configuration.GetSection("ReverseProxy:KnownProxies").Get<string[]>() ?? [])
+        if (System.Net.IPAddress.TryParse(proxy, out var address)) options.KnownProxies.Add(address);
 });
 
 builder.Services.AddRateLimiter(options =>
@@ -76,20 +75,15 @@ builder.Services.AddRateLimiter(options =>
     options.RejectionStatusCode = 429;
     options.AddPolicy("login", httpContext =>
     {
-        var sessionId = httpContext.Session.Id;
-
-        if (sessionId != null)
-        {
-            return RateLimitPartition.GetFixedWindowLimiter(sessionId,
-            partition => new FixedWindowRateLimiterOptions
+        // A caller can discard its session cookie; partition on the trusted, processed source address instead.
+        var source = httpContext.Connection.RemoteIpAddress?.MapToIPv6().ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(source,
+            _ => new FixedWindowRateLimiterOptions
             {
                 AutoReplenishment = true,
                 PermitLimit = 5,
                 Window = TimeSpan.FromMinutes(1)
             });
-        }
-
-        return RateLimitPartition.GetNoLimiter("");
     });
 
     options.AddPolicy("userVerify", httpContext =>
@@ -148,28 +142,25 @@ app.UseHttpsRedirection();
 app.UseStaticFiles();
 app.UseDefaultFiles();
 
+app.UseSession();
+app.UseMiddleware<SessionInitializationMiddleware>();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.UseSession();
-
+var performanceLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("PerformanceLog");
 app.Use(async (context, next) =>
 {
-    // Session Id will always change until first value is set
-    if (!context.Request.Cookies.TryGetValue(sessionName, out _))
+    var started = Stopwatch.GetTimestamp();
+    try
     {
-        context.Session.SetString("-", "");
+        await next();
     }
-    var logger = context.RequestServices.GetService<ILoggerFactory>()?
-        .CreateLogger("PerformanceLog");
-
-    var profiler = new Stopwatch();
-    profiler.Start();
-    await next();
-    profiler.Stop();
-
-    logger?.LogInformation("TraceId:{TraceId}, RequestMethod:{RequestMethod}, RequestPath:{RequestPath}, ElapsedMilliseconds:{ElapsedMilliseconds}, Response StatusCode: {StatusCode}",
-                            context.TraceIdentifier, context.Request.Method, context.Request.Path, profiler.ElapsedMilliseconds, context.Response.StatusCode);
+    finally
+    {
+        performanceLogger.LogInformation("TraceId:{TraceId}, RequestMethod:{RequestMethod}, RequestPath:{RequestPath}, ElapsedMilliseconds:{ElapsedMilliseconds}, Response StatusCode: {StatusCode}",
+            context.TraceIdentifier, context.Request.Method, context.Request.Path,
+            Stopwatch.GetElapsedTime(started).TotalMilliseconds, context.Response.StatusCode);
+    }
 });
 
 app.UseRateLimiter();

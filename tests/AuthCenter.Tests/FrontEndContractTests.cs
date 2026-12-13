@@ -1,0 +1,178 @@
+using AuthCenter.Controllers;
+using AuthCenter.Data;
+using AuthCenter.Models;
+using AuthCenter.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using System.ComponentModel.DataAnnotations;
+using System.Data;
+using System.Data.Common;
+using System.Text.Json;
+using Xunit;
+
+namespace AuthCenter.Tests;
+
+public sealed class FrontEndContractTests
+{
+    [Fact]
+    public void Login_appearance_survives_both_public_application_projections()
+    {
+        const string appearance = """{"version":1,"layout":{"mode":"left"},"brand":{"logoLight":"/new.svg"}}""";
+        var app = new Application
+        {
+            ClientId = "app-id", ClientSecret = "server-only", LoginFormSetting = new() { AppearanceJson = appearance }
+        };
+        foreach (var projection in new object[] { app.GetMaskedApplication(), app.GetMaskedApplicationObj() })
+        {
+            var json = JsonSerializer.SerializeToElement(projection, JsonSerializerOptions.Web);
+            Assert.Equal(appearance, json.GetProperty("loginFormSetting").GetProperty("appearanceJson").GetString());
+            Assert.DoesNotContain("server-only", json.GetRawText());
+        }
+        using var db = TestDb(new QueryCapture());
+        var sql = db.Application.Select(a => a.LoginFormSetting.AppearanceJson).ToQueryString();
+        Assert.Contains("login_form_setting", sql);
+        Assert.Contains("AppearanceJson", sql);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("{\"version\":1}", true)]
+    [InlineData("[1]", false)]
+    [InlineData("{", false)]
+    [InlineData("{\"version\":2,\"applications\":{}}", false)]
+    [InlineData("{\"version\":1,\"theme\":{\"__proto__\":{}}}", false)]
+    public void Only_supported_appearance_documents_are_accepted(string? json, bool valid)
+    {
+        var settings = new LoginFormSetting { AppearanceJson = json };
+        Assert.Equal(valid, Validator.TryValidateObject(settings, new ValidationContext(settings), [], true));
+    }
+
+    [Theory]
+    [InlineData("Captcha", "Default", null, true)]
+    [InlineData("Captcha", "Default", 10, true)]
+    [InlineData("Captcha", "Default", 463, false)]
+    [InlineData("Captcha", "Cloudflare", null, true)]
+    [InlineData("Email", "SMTP", 465, true)]
+    [InlineData("Email", "SMTP", 65536, false)]
+    public void Provider_port_validation_depends_on_the_selected_type(string type, string subType, int? port, bool valid)
+    {
+        var provider = new Provider { Name = "fixture", Type = type, SubType = subType, Port = port };
+        Assert.Equal(valid, Validator.TryValidateObject(provider, new ValidationContext(provider), [], true));
+    }
+
+    [Fact]
+    public void Login_routes_use_exact_ids_before_considering_assigned_root_groups()
+    {
+        var first = new Application { ClientId = "my-client", GroupIds = [1] };
+        var second = new Application { ClientId = "my-client-built", GroupIds = [2] };
+        var exact = new Application { ClientId = "my-client-built-in" };
+        const string route = "my-client-built-in";
+        var groups = new[] { new Group { Id = 1, Name = "built-in" }, new Group { Id = 2, Name = "in" } }.AsQueryable();
+        var apps = new[] { first, second }.AsQueryable();
+        Assert.Same(exact, LoginApplicationRoute.Resolve(apps.Append(exact), groups, route).App);
+        Assert.Null(LoginApplicationRoute.Resolve(apps, groups, route).App);
+        var resolved = LoginApplicationRoute.Resolve(new[] { first }.AsQueryable(), groups, route);
+        Assert.Same(first, resolved.App);
+        Assert.Equal("built-in", resolved.GroupName);
+        Assert.Null(LoginApplicationRoute.Resolve(apps, groups, "my-client-in").App);
+        Assert.Null(LoginApplicationRoute.Resolve(apps, groups, "my-client-unknown").App);
+    }
+
+    [Theory]
+    [InlineData("", true, true)]
+    [InlineData("all", true, true)]
+    [InlineData("onlySms", true, false)]
+    [InlineData("onlyEmail", false, true)]
+    public void Login_code_channels_follow_the_configured_method(string rule, bool sms, bool email)
+    {
+        var app = new Application { LoginMethods = [new("code", rule)] };
+        Assert.Equal(sms, UserLookupRules.AllowsLoginCode(app, "SMS"));
+        Assert.Equal(email, UserLookupRules.AllowsLoginCode(app, "Email"));
+        app.LoginMethods.Clear();
+        Assert.False(UserLookupRules.AllowsLoginCode(app, "Email"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Passkey_account_verification_only_considers_aliases_when_requested(bool allowAlias)
+    {
+        var capture = new QueryCapture();
+        using var db = TestDb(capture);
+        var controller = new Fido2Controller(db, null!, null!, null!, null!, null!);
+        var missing = await controller.GetAssertionOptions("100-01", allowAlias);
+        Assert.NotEqual(0, missing.code);
+        var sql = Assert.Single(capture.Commands);
+        var predicate = sql[sql.IndexOf("WHERE", StringComparison.Ordinal)..];
+        Assert.Equal(allowAlias, predicate.Contains("email"));
+        Assert.Equal(allowAlias, predicate.Contains("phone"));
+    }
+
+    [Fact]
+    public void Group_and_metadata_lookups_translate_to_postgres_and_empty_trees_are_valid()
+    {
+        var capture = new QueryCapture();
+        using var db = TestDb(capture);
+        var controller = new GroupController(db);
+        var tree = controller.GetGroupTree(null);
+        Assert.Equal(0, tree.code);
+        Assert.Empty(Assert.IsType<List<Group>>(tree.data));
+        var (app, _) = LoginApplicationRoute.Resolve(db.Application.AsNoTracking().Include(a => a.Cert),
+            db.Group.AsNoTracking(), "my-client-built-in");
+        Assert.Null(app);
+        Assert.Contains("group_ids", capture.Commands.Last());
+        Assert.Contains("parent_id", capture.Commands.Last());
+    }
+
+    [Fact]
+    public async Task Audit_total_and_page_use_the_same_login_session_filter()
+    {
+        var capture = new QueryCapture();
+        using var db = TestDb(capture);
+        var controller = new AuditLoggingController(db);
+        var result = await controller.GetUserSessionList(2, 20);
+        Assert.Equal(0, result.code);
+        Assert.Equal(2, capture.Commands.Count);
+        Assert.All(capture.Commands, sql =>
+        {
+            Assert.Contains("user_sessions", sql);
+            Assert.Contains("login_type", sql);
+            Assert.DoesNotContain("FROM application", sql);
+        });
+        Assert.Contains("OFFSET", capture.Commands[1]);
+        Assert.Contains("ORDER BY", capture.Commands[1]);
+    }
+
+    // Run the real Npgsql query translator with empty local result sets, never a live database.
+    private static AuthCenterDbContext TestDb(QueryCapture capture) => new(
+        new DbContextOptionsBuilder<AuthCenterDbContext>()
+            .UseNpgsql("Host=offline.invalid;Database=fixture").UseSnakeCaseNamingConvention()
+            .AddInterceptors(new SuppressOpen(), capture).Options);
+
+    private sealed class SuppressOpen : DbConnectionInterceptor
+    {
+        public override InterceptionResult ConnectionOpening(DbConnection connection, ConnectionEventData eventData,
+            InterceptionResult result) => InterceptionResult.Suppress();
+        public override ValueTask<InterceptionResult> ConnectionOpeningAsync(DbConnection connection, ConnectionEventData eventData,
+            InterceptionResult result, CancellationToken cancellationToken = default) => ValueTask.FromResult(InterceptionResult.Suppress());
+    }
+
+    private sealed class QueryCapture : DbCommandInterceptor
+    {
+        public List<string> Commands { get; } = [];
+        private InterceptionResult<DbDataReader> Read(DbCommand command)
+        {
+            Commands.Add(command.CommandText);
+            var rows = new DataTable();
+            rows.Columns.Add("count", typeof(int));
+            if (command.CommandText.Contains("count(", StringComparison.OrdinalIgnoreCase)) rows.Rows.Add(0);
+            return InterceptionResult<DbDataReader>.SuppressWithResult(rows.CreateDataReader());
+        }
+        public override InterceptionResult<DbDataReader> ReaderExecuting(DbCommand command, CommandEventData eventData,
+            InterceptionResult<DbDataReader> result) => Read(command);
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(Read(command));
+    }
+}

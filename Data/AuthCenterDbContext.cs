@@ -1,4 +1,4 @@
-﻿using AuthCenter.Models;
+using AuthCenter.Models;
 using AuthCenter.Utils;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -36,6 +36,9 @@ namespace AuthCenter.Data
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
+            modelBuilder.Entity<User>().Property(u => u.SecurityStamp)
+                .IsConcurrencyToken().HasDefaultValueSql("replace(gen_random_uuid()::text, '-', '')");
+
             // 群组用户一对多关系
             modelBuilder.Entity<Group>()
                 .HasMany<User>()

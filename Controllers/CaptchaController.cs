@@ -1,4 +1,4 @@
-﻿using AuthCenter.Captcha;
+using AuthCenter.Captcha;
 using AuthCenter.Data;
 using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
@@ -46,7 +46,12 @@ namespace AuthCenter.Controllers
 
             if (captchaProvider.SubType == "Default")
             {
-                var (code, res) = Utils.CaptchaUtils.GenerateCodeStr(captchaProvider.Port ?? 4, captchaItem.Rule[0]);
+                if (captchaItem.Rule.Length == 0) return JSONResult.ResponseError("请设置图形验证码规则");
+                var length = captchaProvider.Port ?? 4;
+                // Earlier clients could accidentally submit an SMTP port as the captcha length.
+                if (captchaItem.Rule[0] != "Calculate" && length is < 1 or > 10)
+                    return JSONResult.ResponseError("图形验证码长度应为 1 到 10，请检查提供商配置");
+                var (code, res) = Utils.CaptchaUtils.GenerateCodeStr(length, captchaItem.Rule[0]);
 
                 var captchaImg = "";
                 if (height is not null)

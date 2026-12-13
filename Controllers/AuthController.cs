@@ -1,4 +1,4 @@
-﻿using AuthCenter.Captcha;
+using AuthCenter.Captcha;
 using AuthCenter.Data;
 using AuthCenter.Models;
 using AuthCenter.Providers.IdProvider;
@@ -6,6 +6,10 @@ using AuthCenter.Providers.SMSProvider;
 using AuthCenter.Utils;
 using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
+using AuthCenter.Services;
+using StackExchange.Redis;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -26,7 +30,8 @@ namespace AuthCenter.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    public class AuthController(ILogger<UserController> logger, IDistributedCache cache, AuthCenterDbContext authCenterDbContext, IConfiguration configuration) : Controller
+    public class AuthController(ILogger<UserController> logger, IDistributedCache cache, AuthCenterDbContext authCenterDbContext, IConfiguration configuration,
+        IDatabase redis, IVerificationCodeService codes, VerificationDeliveryService delivery) : Controller
     {
         private readonly ILogger<UserController> _logger = logger;
         private readonly IDistributedCache _cache = cache;
@@ -44,7 +49,7 @@ namespace AuthCenter.Controllers
             var clientId = Request.Query["client_id"];
 
             // fetch organization and default application
-            var group = _authCenterDbContext.Group.Where(g => g.Name == loginUser.GroupName).Include(g => g.DefaultApplication).AsNoTracking().First();
+            var group = await _authCenterDbContext.Group.Where(g => g.Name == loginUser.GroupName).Include(g => g.DefaultApplication).AsNoTracking().FirstOrDefaultAsync();
             if (group == null)
             {
                 return JSONResult.ResponseError("无此群组");
@@ -65,44 +70,44 @@ namespace AuthCenter.Controllers
             // check MFA
             if (loginUser.IsMfaVerify)
             {
-                var userObjStr = _cache.GetString($"mfa:verify:{HttpContext.Session.Id}:{loginUser.CaptchaId}") ?? "";
-                if (String.IsNullOrEmpty(userObjStr)) return JSONResult.ResponseError("验证Id错误");
+                var challengeKey = $"mfa:verify:{HttpContext.Session.Id}:{loginUser.CaptchaId}";
+                var userObjStr = await _cache.GetStringAsync(challengeKey);
+                var userObj = ReadTicket(userObjStr);
+                var dbUser = userObj is null ? null : await _authCenterDbContext.User.Include(u => u.Group).AsNoTracking().FirstOrDefaultAsync(u => u.Id == userObj.Id);
+                if (!MfaPolicy.IsCurrent(userObj, dbUser) || userObj!.LoginType != loginUser.Type
+                    || userObj.RequestBinding != GetLoginBinding(loginUser)
+                    || !userObj.AllowedMfa.Contains(loginUser.LoginMethod)
+                    || !MfaPolicy.AllowedFactors(dbUser!, userObj.FirstFactor).Contains(loginUser.LoginMethod))
+                    return JSONResult.ResponseError("MFA认证已失效或验证方式未启用");
 
-                var userObj = JsonSerializer.Deserialize<CachedUser>(userObjStr);
-                if (userObj is null)
+                curApplication = await _authCenterDbContext.Application.Include(app => app.Cert)
+                    .FirstOrDefaultAsync(app => app.Id == userObj.LoginApplication);
+                if (curApplication is null || !UserInGroup(dbUser!, group)) return JSONResult.ResponseError("应用或用户所属组织已变更");
+                var attemptKey = $"HuiPass:MfaAttempts:{HttpContext.Session.Id}:{loginUser.CaptchaId}";
+                var attempt = (long)await redis.ScriptEvaluateAsync(
+                    "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],300) end; return n", [attemptKey]);
+                if (attempt > 5)
                 {
-                    return JSONResult.ResponseError("用户不存在");
+                    await _cache.RemoveAsync(challengeKey);
+                    return JSONResult.ResponseError("MFA尝试次数过多，请重新登录");
                 }
-
-                var dbUser = _authCenterDbContext.User.Find(userObj.Id);
-                if (dbUser is null)
-                {
-                    return JSONResult.ResponseError("用户不存在");
-                }
-
-                dbUser.LoginApplication = userObj.LoginApplication;
-                if (!VerifyMfa(dbUser, loginUser.LoginMethod, loginUser.Code, loginUser.Password))
+                if (!await VerifyMfaAsync(dbUser!, loginUser.LoginMethod, loginUser.Code, loginUser.Password,
+                    curApplication.Id, loginUser.CaptchaId))
                     return JSONResult.ResponseError("MFA认证失败");
+                if (!await AtomicCache.RemoveStringIfEqualsAsync(redis, challengeKey, userObjStr!))
+                    return JSONResult.ResponseError("MFA挑战已使用，请重新登录");
 
                 if (loginUser.TrustMfa)
-                {
-                    HttpContext.Session.Set($"mfa:trust:{userObj.Id}", BitConverter.GetBytes(DateTimeOffset.UtcNow.AddDays(7).Ticks));
-                }
-
-                curApplication = _authCenterDbContext.Application.Where(app => app.Id == userObj.LoginApplication).Include(app => app.Cert).FirstOrDefault();
-                if (curApplication is null)
-                {
-                    return JSONResult.ResponseError("应用不存在");
-                }
-
-                return HandleUserLogin(loginUser, dbUser, curApplication, userObj.LoginVia);
+                    HttpContext.Session.Set($"mfa:trust:{dbUser!.Id}:{dbUser.SecurityStamp}", BitConverter.GetBytes(DateTimeOffset.UtcNow.AddDays(7).Ticks));
+                dbUser!.LoginApplication = userObj.LoginApplication;
+                return await HandleUserLogin(loginUser, dbUser, curApplication, userObj.LoginVia);
             }
 
             // Thirdpart login
             if (loginUser.Type != "login" && loginUser.Type != "bind")
             {
-                var rawClientId = clientId.ToString().Split("-", 2)[0];
-                curApplication = _authCenterDbContext.Application.Where(app => app.ClientId == rawClientId).Include(app => app.Cert).AsNoTracking().FirstOrDefault();
+                curApplication = await _authCenterDbContext.Application.Where(UserLookupRules.ByClientId(clientId.ToString()))
+                    .Include(app => app.Cert).AsNoTracking().FirstOrDefaultAsync();
                 if (curApplication == null)
                 {
                     return JSONResult.ResponseError("应用不存在");
@@ -115,7 +120,7 @@ namespace AuthCenter.Controllers
             }
 
             // Check login method
-            if(!(curApplication.LoginMethods.Any(lm => lm.Name.Equals(loginUser.LoginMethod, StringComparison.CurrentCultureIgnoreCase)) 
+            if (!(curApplication.LoginMethods.Any(lm => lm.Name.Equals(loginUser.LoginMethod, StringComparison.OrdinalIgnoreCase))
                 || loginUser.LoginMethod == "ThirdPart"))
             {
                 return JSONResult.ResponseError("未被允许的登陆方式");
@@ -133,14 +138,14 @@ namespace AuthCenter.Controllers
 
             // Process passkey
             var verifyPassword = false;
+            string? internalUserId = null;
+            CachedUser? passkeyTicket = null;
             if (loginUser.LoginMethod == "Passkey")
             {
-                loginUser.Name = _cache.GetString("WebAuthn:login:" + loginUser.Password) ?? "";
-                if (loginUser.Name == "")
-                {
+                passkeyTicket = ReadTicket(await AtomicCache.ConsumeStringAsync(redis, "WebAuthn:login:" + loginUser.Password));
+                if (passkeyTicket is null || passkeyTicket.SessionId != HttpContext.Session.Id)
                     return JSONResult.ResponseError("Passkey信息失效");
-                }
-                _cache.Remove("WebAuthn:login:" + loginUser.Password);
+                internalUserId = passkeyTicket.Id;
                 verifyPassword = true;
             }
 
@@ -149,19 +154,20 @@ namespace AuthCenter.Controllers
             var loginVia = "default";
             if (loginUser.LoginMethod == "ThirdPart")
             {
-                var idProvider = _authCenterDbContext.Provider.Where(p => p.Name == loginUser.Code).FirstOrDefault();
+                var idProvider = await _authCenterDbContext.Provider.FirstOrDefaultAsync(p => p.Name == loginUser.Code);
                 if (idProvider is null)
                 {
                     return JSONResult.ResponseError("身份提供商不存在");
                 }
 
                 var providerItem = curApplication.ProviderItems.Find(pi => pi.ProviderId == idProvider.Id);
-                var idProviderUtil = IIdProvider.GetIdProvider(idProvider, RequestUrl, $"{RequestUrl}/auth/callback", loginUser.CaptchaId, _cache);
+                if (providerItem is null) return JSONResult.ResponseError("应用未启用此身份提供商");
+                var idProviderUtil = IIdProvider.GetIdProvider(idProvider, RequestUrl, $"{RequestUrl}/auth/callback", loginUser.CaptchaId, _cache, redis);
 
                 userInfo = await idProviderUtil.getUserInfo(loginUser.Password, loginUser.State, loginUser.TempId);
-                var userId = _authCenterDbContext.UserThirdpartInfos
+                var userId = await _authCenterDbContext.UserThirdpartInfos
                     .Where(uti => uti.ProviderName == idProvider.Name && uti.ThirdPartId == userInfo.Id)
-                    .Select(uti => uti.UserId).FirstOrDefault();
+                    .Select(uti => uti.UserId).FirstOrDefaultAsync();
 
                 if (loginUser.Type == "bind")
                 {
@@ -173,28 +179,29 @@ namespace AuthCenter.Controllers
                     return JSONResult.ResponseError("用户不存在");
                 }
 
-                loginUser.Name = userId;
+                internalUserId = userId;
                 loginVia = idProvider.Name;
                 verifyPassword = true;
             }
 
-            if (loginUser.Name == "")
+            if (string.IsNullOrEmpty(internalUserId ?? loginUser.Name))
             {
-                return JSONResult.ResponseOk("用户名为空");
+                return JSONResult.ResponseError("用户名为空");
             }
 
-            // Fetch user
-            var user = _authCenterDbContext.User.Where(
-                    u => u.Id == loginUser.Name || u.Email == loginUser.Name || u.Phone == loginUser.Name
-                ).Include(p => p.Group).AsNoTracking().FirstOrDefault();
-            if (user == null || group.TopId == 0 ? user?.GroupId != group.Id : user?.Group?.TopId != group.Id)
+            // Trusted provider/passkey subjects are IDs, never aliases. Public aliases must resolve uniquely.
+            var userQuery = _authCenterDbContext.User.Include(u => u.Group).AsNoTracking();
+            var user = internalUserId is not null
+                ? await userQuery.FirstOrDefaultAsync(UserLookupRules.ById(internalUserId))
+                : UserLookupRules.UniqueAlias(await userQuery.Where(UserLookupRules.ByAlias(loginUser.Name)).Take(2).ToListAsync());
+            if (user is null || !UserInGroup(user, group))
             {
                 return JSONResult.ResponseError("无此用户");
             }
 
-            if (user.IsForbidden)
+            if (user.IsForbidden || (passkeyTicket is not null && !MfaPolicy.IsCurrent(passkeyTicket, user)))
             {
-                return JSONResult.ResponseError("已被禁用");
+                return JSONResult.ResponseError("用户已禁用或凭证已失效");
             }
 
             // Process bind third part
@@ -213,110 +220,93 @@ namespace AuthCenter.Controllers
                     ThirdPartName = userInfo.Name,
                 };
 
+                var authenticatedUser = HttpContext.Items["user"] as User;
+                if (authenticatedUser is null || authenticatedUser.Id != user.Id || authenticatedUser.SecurityStamp != user.SecurityStamp)
+                    return JSONResult.ResponseError("请重新登录后绑定");
+                await using var transaction = await _authCenterDbContext.Database.BeginTransactionAsync();
+                var locked = await _authCenterDbContext.User.Where(u => u.Id == user.Id && u.SecurityStamp == user.SecurityStamp && !u.IsForbidden)
+                    .ExecuteUpdateAsync(s => s.SetProperty(u => u.SecurityStamp, user.SecurityStamp));
+                if (locked != 1) return JSONResult.ResponseError("用户状态已变化");
                 _ = await _authCenterDbContext.AddAsync(userThirdPartInfo);
-                _authCenterDbContext.SaveChanges();
+                await _authCenterDbContext.SaveChangesAsync();
+                await transaction.CommitAsync();
                 return JSONResult.ResponseOk("成功");
             }
 
-            // Login forzen check
-            if (user.ForzenLoginUntil is not null)
-            {
-                if (user.ForzenLoginUntil > DateTime.Now)
-                {
-                    var leftTime = (user.ForzenLoginUntil - DateTime.Now);
-                    if (leftTime.Value.Minutes > 0)
-                    {
-                        return JSONResult.ResponseOk($"错误尝试过多，请等待{(user.ForzenLoginUntil - DateTime.Now).Value.Minutes}分钟后重试");
-                    }
-                    else
-                    {
-                        return JSONResult.ResponseOk($"错误尝试过多，请等待{(user.ForzenLoginUntil - DateTime.Now).Value.Seconds}秒后重试");
-                    }
-                }
+            if (user.ForzenLoginUntil > DateTime.UtcNow)
+                return JSONResult.ResponseError("错误尝试过多，请稍后重试");
 
-                // Set user.ForzenLoginUntil to null if not blocked to have a better performance
-                await _authCenterDbContext.User.Where(u => u.Id == user.Id)
-                    .ExecuteUpdateAsync(u => u.SetProperty(u => u.ForzenLoginUntil, (DateTime?)null));
-            }
-
-            // Check user's email or phone verify code
+            var firstFactor = loginUser.LoginMethod;
             if (loginUser.LoginMethod == "Code")
             {
-                var type = loginUser.Name.Contains("@") ? "Email" : "SMS";
-                verifyPassword = CheckUserCodeVerification(loginUser.Name, type, loginUser.Password, loginUser.VerifyId ?? "");
+                var type = loginUser.Name.Contains('@') ? "Email" : "SMS";
+                if (!UserLookupRules.AllowsLoginCode(curApplication, type))
+                    return JSONResult.ResponseError("当前应用不支持此验证码登录方式");
+                firstFactor = type;
+                verifyPassword = UserLookupRules.MatchesCodeDestination(user, loginUser.Name, type)
+                    && await codes.VerifyAsync(loginUser.VerifyId ?? "",
+                        new(HttpContext.Session.Id, type, loginUser.Name, "Login", user.Id, curApplication.Id, user.SecurityStamp), loginUser.Password);
             }
-
-            // Check user's password
             if (loginUser.LoginMethod == "Password")
             {
-                try
-                {
-                    if (!user.VerifyPassword(loginUser.Password))
-                    {
-                        return JSONResult.ResponseError("密码错误");
-                    }
-                }
-                catch
-                {
-                    return JSONResult.ResponseError("密码错误");
-                }
-                verifyPassword = true;
+                try { verifyPassword = user.VerifyPassword(loginUser.Password); }
+                catch { verifyPassword = false; }
             }
 
-
-            // Login fail time check, if fail too much time in forzen time limit, we will prevent user from logining
-            var authTime = await _cache.GetStringAsync($"Login:FailTry:{user.Id}");
-            var tryTime = 0;
-            if (authTime != null)
-            {
-                tryTime = Convert.ToInt32(authTime);
-            }
+            var failureKey = $"HuiPass:LoginFailures:{user.Id}:{user.SecurityStamp}";
             if (!verifyPassword)
             {
-                tryTime += 1;
-                await _cache.SetStringAsync($"Login:FailTry:{user.Id}", tryTime.ToString(), new DistributedCacheEntryOptions
+                var failures = (long)await redis.ScriptEvaluateAsync(
+                    "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n",
+                    [failureKey], [Math.Max(1, curApplication.FailLoginForzenMinute) * 60]);
+                if (failures >= Math.Max(1, curApplication.FailLoginLimit))
                 {
-                    AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(curApplication.FailLoginForzenMinute)
-                });
-                if (tryTime > curApplication.FailLoginLimit)
-                {
-                    var frozenUtil = DateTime.Now.AddMinutes(curApplication.FailLoginForzenMinute);
-                    await _authCenterDbContext.User.Where(u => u.Id == user.Id).ExecuteUpdateAsync(u => u.SetProperty(u => u.ForzenLoginUntil, frozenUtil));
+                    var frozenUntil = DateTime.UtcNow.AddMinutes(Math.Max(1, curApplication.FailLoginForzenMinute));
+                    await _authCenterDbContext.User.Where(u => u.Id == user.Id && u.SecurityStamp == user.SecurityStamp)
+                        .ExecuteUpdateAsync(s => s.SetProperty(u => u.ForzenLoginUntil, frozenUntil));
                 }
-                return JSONResult.ResponseOk($"登陆错误");
+                return JSONResult.ResponseError("用户名或凭证错误");
             }
+            await redis.KeyDeleteAsync(failureKey);
+            if (user.ForzenLoginUntil is not null)
+                await _authCenterDbContext.User.Where(u => u.Id == user.Id && u.SecurityStamp == user.SecurityStamp)
+                    .ExecuteUpdateAsync(s => s.SetProperty(u => u.ForzenLoginUntil, (DateTime?)null));
 
             // If user enable MFA, check mfa
             if ((user.EnableEmailMfa || user.EnablePhoneMfa || user.EnableTotpMfa) && loginUser.LoginMethod != "Passkey")
             {
-                var trustMfaUntilBytes = HttpContext.Session.Get($"mfa:trust:{user.Id}");
+                var trustMfaUntilBytes = HttpContext.Session.Get($"mfa:trust:{user.Id}:{user.SecurityStamp}");
                 if (trustMfaUntilBytes is not null)
                 {
                     var trustUntil = BitConverter.ToInt64(trustMfaUntilBytes);
                     if  (DateTimeOffset.UtcNow.Ticks < trustUntil)
                     {
-                        return HandleUserLogin(loginUser, user, curApplication, loginVia);
+                        return await HandleUserLogin(loginUser, user, curApplication, loginVia);
                     }
 
-                    HttpContext.Session.Remove($"mfa:trust:{user.Id}");
+                    HttpContext.Session.Remove($"mfa:trust:{user.Id}:{user.SecurityStamp}");
                 }
 
-                var avaliableMfa = new List<string>();
-                if (user.EnableTotpMfa) avaliableMfa.Add("TOTP");
-                if (user.EnableEmailMfa) avaliableMfa.Add("Email");
-                if (user.EnablePhoneMfa) avaliableMfa.Add("SMS");
+                var avaliableMfa = MfaPolicy.AllowedFactors(user, firstFactor);
+                if (avaliableMfa.Length == 0) return JSONResult.ResponseError("没有独立的第二因素，请使用密码或Passkey登录");
 
                 CachedUser cachedUser = new()
                 {
                     Id = user.Id,
                     LoginApplication = curApplication.Id,
                     LoginVia = loginVia,
+                    SecurityStamp = user.SecurityStamp,
+                    SessionId = HttpContext.Session.Id,
+                    LoginType = loginUser.Type,
+                    FirstFactor = firstFactor,
+                    AllowedMfa = avaliableMfa,
+                    RequestBinding = GetLoginBinding(loginUser),
                     Email = user.Email ?? "",
                     Phone = user.Phone ?? "",
                 };
 
                 var mfaVerifyId = Guid.NewGuid().ToString("N");
-                _cache.SetString($"mfa:verify:{HttpContext.Session.Id}:{mfaVerifyId}", JsonSerializer.Serialize(cachedUser), new DistributedCacheEntryOptions
+                await _cache.SetStringAsync($"mfa:verify:{HttpContext.Session.Id}:{mfaVerifyId}", JsonSerializer.Serialize(cachedUser), new DistributedCacheEntryOptions
                 {
                     AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(300),
                 });
@@ -324,83 +314,61 @@ namespace AuthCenter.Controllers
                 return JSONResult.ResponseOk(new
                 {
                     RequireMfa = true,
-                    PreferredMfa = user.PreferredMfaType,
+                    PreferredMfa = avaliableMfa.Contains(user.PreferredMfaType) ? user.PreferredMfaType : avaliableMfa[0],
                     AvaliableMfa = avaliableMfa,
                     MfaVerifyId = mfaVerifyId
                 });
             }
 
-            return HandleUserLogin(loginUser, user, curApplication, loginVia);
+            return await HandleUserLogin(loginUser, user, curApplication, loginVia);
         }
 
-        private bool CheckUserCodeVerification(string dest, string type, string code, string verifyId)
+        private static CachedUser? ReadTicket(string? json)
         {
-            var secret = _cache.GetString($"verification:{type.ToLower()}:{HttpContext.Session.Id}:{verifyId}");
-            if (string.IsNullOrEmpty(secret))
-            {
-                return false;
-            }
+            if (string.IsNullOrEmpty(json)) return null;
+            try { return JsonSerializer.Deserialize<CachedUser>(json); }
+            catch (JsonException) { return null; }
+        }
 
-            var res = secret.Split(':');
-            var validTime = Convert.ToInt32(res?[1]);
-            var ans = res?[0];
-            var destination = res?[2];
-            if (type == "Email" && dest != destination)
-            {
-                return false;
-            }
-            else if (type == "SMS" && dest != destination)
-            {
-                return false;
-            }
-            if (Convert.ToInt32(validTime) >= 3)
-            {
-                _cache.Remove($"verification:{type.ToLower()}:{verifyId}");
-                return false;
-            }
+        private static bool UserInGroup(User user, Group group) => user.GroupId == group.Id || user.Group?.TopId == group.Id;
 
-            if (code != ans)
+        private string GetLoginBinding(LoginUser request)
+        {
+            var query = string.Join("&", Request.Query.OrderBy(k => k.Key, StringComparer.Ordinal)
+                .Select(k => Uri.EscapeDataString(k.Key) + "=" + Uri.EscapeDataString(k.Value.ToString())));
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(request.GroupName + "\n" + request.Type + "\n" + query)));
+        }
+
+        private async Task<bool> VerifyMfaAsync(User user, string type, string code, string verifyId, int applicationId, string challengeId)
+        {
+            if (type == "TOTP" && user.EnableTotpMfa && !string.IsNullOrEmpty(user.TotpSecret))
             {
-                _cache.SetStringAsync($"verification:{type.ToLower()}:{HttpContext.Session.Id}:{verifyId}", $"{ans}:{validTime + 1}:{destination}", new DistributedCacheEntryOptions
+                try
                 {
-                    AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(300),
-                });
-                return false;
+                    var totp = new Totp(Base32Encoding.ToBytes(user.TotpSecret));
+                    if (!totp.VerifyTotp(code, out var step, VerificationWindow.RfcSpecifiedNetworkDelay)) return false;
+                    return await redis.StringSetAsync($"HuiPass:TotpUsed:{user.Id}:{user.SecurityStamp}:{step}", "1", TimeSpan.FromMinutes(2), When.NotExists);
+                }
+                catch (ArgumentException) { return false; }
             }
-
-            return true;
-        }
-
-        private bool VerifyMfa(User user, string mfaType, string code, string mfaVerifyId)
-        {
-            if (mfaType == "TOTP")
+            if ((type == "Email" && user.EnableEmailMfa) || (type == "SMS" && user.EnablePhoneMfa))
+                return await codes.VerifyAsync(verifyId,
+                    new(HttpContext.Session.Id, type, type == "Email" ? user.Email ?? "" : user.Phone ?? "", "Mfa",
+                        user.Id, applicationId, user.SecurityStamp, challengeId), code);
+            if (type == "RecoveryCode" && MfaPolicy.VerifyRecoveryCode(code, user.RecoveryCode))
             {
-                byte[] bytes = Base32Encoding.ToBytes(user.TotpSecret);
-                var totp = new Totp(bytes);
-
-                return totp.VerifyTotp(code, out long timeStampMatched, VerificationWindow.RfcSpecifiedNetworkDelay);
+                var stored = user.RecoveryCode;
+                return await _authCenterDbContext.User.Where(MfaWriteRules.CurrentAccount(user.Id, user.SecurityStamp)).Where(u => u.RecoveryCode == stored)
+                    .ExecuteUpdateAsync(s => s.SetProperty(u => u.RecoveryCode, "")) == 1;
             }
-            else if (mfaType == "Email" || mfaType == "SMS")
-            {
-                return CheckUserCodeVerification(mfaType == "Email" ? user.Email ?? "" : user.Phone ?? "", mfaType, code, mfaVerifyId);
-            }
-            else if (mfaType == "RecoveryCode")
-            {
-                return code == user.RecoveryCode;
-            }
-
             return false;
         }
 
-        private JSONResult HandleUserLogin(LoginUser loginUser, User user, Application application, string loginVia)
+        private async Task<JSONResult> HandleUserLogin(LoginUser loginUser, User user, Application application, string loginVia)
         {
-            string clientIp = Request.Headers["X-Forwarded-For"].FirstOrDefault() ?? "";
-
-            // 如果为空，则使用 REMOTE_ADDR
-            if (string.IsNullOrEmpty(clientIp))
-            {
-                clientIp = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "";
-            }
+            if (loginUser.Type is not ("login" or "oauth" or "saml" or "cas"))
+                return JSONResult.ResponseError("登陆类型错误");
+            string clientIp = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "";
 
             var userSession = new UserSession
             {
@@ -413,11 +381,15 @@ namespace AuthCenter.Controllers
                 ExpiredAt = DateTime.UtcNow.AddSeconds(application.ExpiredSecond)
             };
 
-            var responseType = Request.Query["response_type"];
+            var responseType = Request.Query["response_type"].ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (loginUser.Type == "oauth" && (!RedirectUriPolicy.IsAllowed(Request.Query["redirect_uri"], application.RedirectUrls)
+                || responseType.Length == 0 || responseType.Any(t => t is not ("code" or "id_token" or "token"))
+                || !OAuthCodeRules.ValidatePkceChallenge(Request.Query["code_challenge"], Request.Query["code_challenge_method"])))
+                return JSONResult.ResponseError("授权请求、PKCE或回调地址错误");
             string accessToken = "";
 
-            // Login to manage system
-            if (string.IsNullOrEmpty(User.Identity?.Name ?? "")) {
+            // Separate management/protocol session entities: a tracked primary key must never be rewritten.
+            if (loginUser.Type == "login" || User.Identity?.Name != user.Id) {
                 accessToken = user.Id.ToString() + ":" + Guid.NewGuid().ToString();
 
                 CachedUser cachedUser = new CachedUser
@@ -425,18 +397,21 @@ namespace AuthCenter.Controllers
                     Id = user.Id,
                     LoginApplication = application.Id,
                     LoginVia = loginVia,
+                    SecurityStamp = user.SecurityStamp,
                 };
 
-                _cache.SetString($"Login:Auth:{accessToken}", JsonSerializer.Serialize(cachedUser), new DistributedCacheEntryOptions
+                await _cache.SetStringAsync($"Login:Auth:{accessToken}", JsonSerializer.Serialize(cachedUser), new DistributedCacheEntryOptions
                 {
-                    AbsoluteExpirationRelativeToNow = TimeSpan.FromDays(7),
+                    AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(Math.Max(1, application.ExpiredSecond)),
                 });
 
-                userSession.SessionId = accessToken;
-                userSession.LoginToken = accessToken;
-
-                _authCenterDbContext.UserSessions.Add(userSession);
-                _authCenterDbContext.SaveChanges();
+                _authCenterDbContext.UserSessions.Add(new UserSession
+                {
+                    SessionId = accessToken, LoginToken = accessToken, UserId = user.Id, LoginType = "login",
+                    LoginMethod = loginUser.LoginMethod, LoginApplication = application.Name ?? "", LoginVia = loginVia,
+                    LoginIp = clientIp, ExpiredAt = userSession.ExpiredAt
+                });
+                await _authCenterDbContext.SaveChangesAsync();
             }
 
             if (loginUser.Type == "login")
@@ -450,18 +425,16 @@ namespace AuthCenter.Controllers
 
             if (user.Group is null)
             {
-                user.Group = _authCenterDbContext.Group.Find(user.GroupId);
+                user.Group = await _authCenterDbContext.Group.FindAsync(user.GroupId);
             }
 
             var parentGroupNames = user.Group!.Name.Split('/');
-            var groupChainRoleList = _authCenterDbContext.Group
+            var groupChainRoleList = await _authCenterDbContext.Group
                 .Where(u => parentGroupNames.Contains(u.Name))
-                .Select(u => u.DefaultRoles).AsNoTracking().ToArray();
+                .Select(u => u.DefaultRoles).AsNoTracking().ToArrayAsync();
 
-            foreach (var groupChainRole in groupChainRoleList)
-            {
-                user.Roles = [.. user.Roles.Union(groupChainRole)];
-            }
+            user.Roles = user.Roles.Concat(groupChainRoleList.SelectMany(roles => roles))
+                .Distinct(StringComparer.Ordinal).ToArray();
 
 
             if (loginUser.Type == "oauth")
@@ -472,12 +445,7 @@ namespace AuthCenter.Controllers
                 var state = Request.Query["state"].ToString();
                 var nonce = Request.Query["nonce"].ToString();
 
-                var parsedRedirectUrl = new Uri(redirectUrl.ToString());
-
-                var targetRedirect = application.RedirectUrls?
-                    .Where(allowedUrl => (new Uri(allowedUrl)).Host == parsedRedirectUrl.Host)
-                    .FirstOrDefault();
-                if (targetRedirect == null)
+                if (!RedirectUriPolicy.IsAllowed(redirectUrl, application.RedirectUrls))
                 {
                     return JSONResult.ResponseError("目标地址不在许可地址内");
                 }
@@ -492,13 +460,14 @@ namespace AuthCenter.Controllers
                     var codeChallengeMethod = Request.Query["code_challenge_method"];
                     var codeChallenge = Request.Query["code_challenge"];
 
-                    _cache.SetString($"Login:OAuth:Code:{code}", JsonSerializer.Serialize(new
+                    var grantedScopes = scope.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                        .Intersect((application.Scopes ?? []).Append("openid"), StringComparer.Ordinal);
+                    await _cache.SetStringAsync($"Login:OAuth:Code:{code}", JsonSerializer.Serialize(new OAuthAuthorizationCode
                     {
-                        nonce,
-                        state,
-                        codeChallengeMethod,
-                        codeChallenge,
-                        user,
+                        ClientId = application.ClientId ?? "", RedirectUri = redirectUrl.ToString(),
+                        Scope = string.Join(' ', grantedScopes), Nonce = nonce,
+                        CodeChallenge = codeChallenge.ToString(), CodeChallengeMethod = codeChallengeMethod.ToString(),
+                        UserId = user.Id, SecurityStamp = user.SecurityStamp
                     }), new DistributedCacheEntryOptions
                     {
                         AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(120),
@@ -509,7 +478,8 @@ namespace AuthCenter.Controllers
 
                 if (responseType.Contains("id_token") || responseType.Contains("token"))
                 {
-                    var tokenPack = TokenUtil.GenerateCodeToken(code, application.Cert!, user, application, RequestUrl, scope, nonce);
+                    var tokenPack = TokenUtil.GenerateCodeToken(code, application.Cert!, user, application, RequestUrl, scope, nonce,
+                        includeIdToken: responseType.Contains("id_token"), includeAccessToken: responseType.Contains("token"), includeRefreshToken: false);
                     if (responseType.Contains("id_token"))
                     {
                         dict["id_token"] = tokenPack.IdToken ?? "";
@@ -520,20 +490,17 @@ namespace AuthCenter.Controllers
                         dict["token"] = tokenPack.AccessToken ?? "";
                     }
 
-                    if (!responseType.Contains("code"))
+                    await _cache.SetStringAsync($"Login:OAuth:Token:{code}", "1", new DistributedCacheEntryOptions
                     {
-                        _cache.SetString($"Login:OAuth:Code:{code}", "1", new DistributedCacheEntryOptions
-                        {
-                            AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(application.ExpiredSecond),
-                        });
-                    }
+                        AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(Math.Max(application.AccessExpiredSecond, application.ExpiredSecond)),
+                    });
                 }
 
                 userSession.SessionId = code;
                 userSession.LoginToken = "";
 
                 _authCenterDbContext.UserSessions.Add(userSession);
-                _authCenterDbContext.SaveChanges();
+                await _authCenterDbContext.SaveChangesAsync();
 
                 if (!string.IsNullOrEmpty(accessToken))
                 {
@@ -551,7 +518,7 @@ namespace AuthCenter.Controllers
                 if (String.IsNullOrEmpty(rawSamlRequest))
                 {
                     var samlId = Request.Query["samlId"];
-                    var rawQuery = _cache.GetString($"Login:SAML:SAMLID:{samlId}");
+                    var rawQuery = await _cache.GetStringAsync($"Login:SAML:SAMLID:{samlId}");
                     if (rawQuery is null)
                     {
                         return JSONResult.ResponseError("请求参数错误");
@@ -562,15 +529,6 @@ namespace AuthCenter.Controllers
                 }
 
                 var samlRequest = SamlUtil.ParseSamlRequest(rawSamlRequest.ToString());
-
-                var redirectUri = new Uri(samlRequest.AssertionConsumerServiceURL ?? "");
-                var targetRedirect = application.RedirectUrls?
-                    .Where(allowedUrl => (new Uri(allowedUrl)).Host == redirectUri.Host)
-                    .First();
-                if (targetRedirect == null)
-                {
-                    return JSONResult.ResponseError("目标地址不在许可地址内");
-                }
 
                 if (!application.SamlAudiences.Contains(samlRequest.Issuer))
                 {
@@ -588,6 +546,11 @@ namespace AuthCenter.Controllers
                     }
                 }
 
+                var allowedAcs = (application.RedirectUrls ?? []).Concat(application.SamlRedirects
+                    .Where(r => r.Issuer == samlRequest.Issuer).Select(r => r.RedirectUrl));
+                if (!RedirectUriPolicy.IsAllowed(samlRequest.AssertionConsumerServiceURL, allowedAcs))
+                    return JSONResult.ResponseError("目标地址不在许可地址内");
+
                 var samlResponse = SamlUtil.GetSAMLResponse(user, application, RequestUrl,
                     RequestUrl, samlRequest.AssertionConsumerServiceURL ?? "",
                     samlRequest.Issuer, respId, application.SamlEncrypt, samlRequest.ID);
@@ -596,7 +559,7 @@ namespace AuthCenter.Controllers
                 userSession.LoginToken = "";
 
                 _authCenterDbContext.UserSessions.Add(userSession);
-                _authCenterDbContext.SaveChanges();
+                await _authCenterDbContext.SaveChangesAsync();
 
                 if (samlRequest.ProtocolBinding != "")
                 {
@@ -624,10 +587,10 @@ namespace AuthCenter.Controllers
                 var pgtiou = $"PGTIOU-{Guid.NewGuid().ToString("N").ToUpper()}";
                 var casResp = CasUtils.GenerateServiceResponse(user, pgtiou, service, loginUser.RememberMe);
 
-                var storeVal = new CasSTStore(st, service.ToString(), casResp);
+                var storeVal = new CasServiceTicket(st, application.ClientId ?? "", loginUser.GroupName, service.ToString(), user.SecurityStamp, casResp);
                 var storeValJson = JsonSerializer.Serialize(storeVal);
 
-                _cache.SetString($"Login:CAS:ST:{st}", storeValJson, new DistributedCacheEntryOptions
+                await _cache.SetStringAsync($"Login:CAS:ST:{st}", storeValJson, new DistributedCacheEntryOptions
                 {
                     AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(application.AccessExpiredSecond)
                 });
@@ -683,7 +646,8 @@ namespace AuthCenter.Controllers
             var emailProviderItem = curApplication.ProviderItems.Where(pItem => pItem.Type == "Email").FirstOrDefault();
             if (emailProviderItem != null && emailProviderItem.Rule.Contains("Register"))
             {
-                if (!VerifyMfa(user, "Email", registerUser.EmailVerifyCode, registerUser.EmailVerifyId))
+                if (!await codes.VerifyAsync(registerUser.EmailVerifyId,
+                    new(HttpContext.Session.Id, "Email", registerUser.Email ?? "", "Register", "", curApplication.Id), registerUser.EmailVerifyCode))
                 {
                     return JSONResult.ResponseError("邮箱验证失败");
                 }
@@ -692,15 +656,16 @@ namespace AuthCenter.Controllers
             }
 
             // Check if phone code if phone provider exist and enable Register check
-            var phoneProviderItem = curApplication.ProviderItems.Where(pItem => pItem.Type == "Phone").FirstOrDefault();
+            var phoneProviderItem = curApplication.ProviderItems.FirstOrDefault(pItem => pItem.Type == "SMS" || pItem.Type == "Phone");
             if (phoneProviderItem != null && phoneProviderItem.Rule.Contains("Register"))
             {
-                if (!VerifyMfa(user, "Phone", registerUser.PhoneVerifyCode, registerUser.PhoneVerifyId))
+                if (!await codes.VerifyAsync(registerUser.PhoneVerifyId,
+                    new(HttpContext.Session.Id, "SMS", registerUser.Phone ?? "", "Register", "", curApplication.Id), registerUser.PhoneVerifyCode))
                 {
                     return JSONResult.ResponseError("手机验证失败");
                 }
 
-                user.EmailVerified = true;
+                user.PhoneVerified = true;
             }
 
             user.Roles = group.DefaultRoles;
@@ -817,17 +782,14 @@ namespace AuthCenter.Controllers
         [EnableRateLimiting("userVerify")]
         public async Task<JSONResult> VerifyUser(LoginUser loginUser)
         {
+            if (loginUser.Type is not ("MFA" or "Email" or "Phone" or "Password")) return JSONResult.ResponseError("未知操作类型");
+            var currentUser = await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == User.Identity!.Name);
+            if (currentUser is null || currentUser.IsForbidden) return JSONResult.ResponseError("用户不可用");
             if (loginUser.LoginMethod == "Password")
             {
-                var user = await _authCenterDbContext.User.FirstOrDefaultAsync(u => u.Id == User.Identity!.Name);
-                if (user is null)
-                {
-                    return JSONResult.ResponseError("无此用户");
-                }
-
                 try
                 {
-                    if (!user.VerifyPassword(loginUser.Password))
+                    if (!currentUser.VerifyPassword(loginUser.Password))
                     {
                         return JSONResult.ResponseError("认证失败");
                     }
@@ -840,12 +802,9 @@ namespace AuthCenter.Controllers
             }
             else if (loginUser.LoginMethod == "Passkey")
             {
-                var userId = await _cache.GetStringAsync("WebAuthn:verify:" + loginUser.Password);
-                if (userId != User.Identity!.Name)
-                {
+                var passkey = ReadTicket(await AtomicCache.ConsumeStringAsync(redis, "WebAuthn:verify:" + loginUser.Password));
+                if (!MfaPolicy.IsCurrent(passkey, currentUser) || passkey!.SessionId != HttpContext.Session.Id)
                     return JSONResult.ResponseError("认证失败");
-                }
-                await _cache.RemoveAsync("WebAuthn:verify:" + loginUser.Password);
             }
             else
             {
@@ -854,7 +813,11 @@ namespace AuthCenter.Controllers
 
             var authId = Base64UrlEncoder.Encode(Guid.NewGuid().ToByteArray());
             var keyId = $"Auth:Verify:{loginUser.Type}:{authId}";
-            await _cache.SetStringAsync(keyId, User.Identity!.Name!, new DistributedCacheEntryOptions
+            await _cache.SetStringAsync(keyId, JsonSerializer.Serialize(new CachedUser
+            {
+                Id = currentUser.Id, SecurityStamp = currentUser.SecurityStamp, SessionId = HttpContext.Session.Id,
+                LoginApplication = (HttpContext.Items["user"] as User)?.LoginApplication ?? 0
+            }), new DistributedCacheEntryOptions
             {
                 AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(120),
             });
@@ -866,122 +829,58 @@ namespace AuthCenter.Controllers
         [AllowAnonymous]
         public async Task<JSONResult> SendVerificationCode(VerificationCodeRequest request)
         {
-            // 获取用户
-            User? curUser = null;
-            if (HttpContext.Items["user"] is not null)
+            var type = VerificationCodeService.NormalizeType(request.AuthType);
+            if (type.Length == 0) return JSONResult.ResponseError("验证类型错误");
+            var purpose = request.Purpose;
+            var destination = request.Destination.Trim();
+            var currentUser = HttpContext.Items["user"] as User;
+            var applicationId = request.ApplicationId;
+            var challengeId = "";
+            if (!string.IsNullOrEmpty(request.VerifyId))
             {
-                curUser = HttpContext.Items["user"] as User;
+                var challenge = ReadTicket(await _cache.GetStringAsync($"mfa:verify:{HttpContext.Session.Id}:{request.VerifyId}"));
+                var user = challenge is null ? null : await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == challenge.Id);
+                if (!MfaPolicy.IsCurrent(challenge, user) || !challenge!.AllowedMfa.Contains(type)
+                    || !MfaPolicy.AllowedFactors(user!, challenge.FirstFactor).Contains(type))
+                    return JSONResult.ResponseError("验证Id错误或此因素未启用");
+                currentUser = user;
+                purpose = "Mfa";
+                challengeId = request.VerifyId;
+                applicationId = challenge.LoginApplication;
+                destination = type == "Email" ? user!.Email ?? "" : user!.Phone ?? "";
             }
-            else if (request.VerifyId != "")
+            else if (purpose is "ChangeEmail" or "ChangePhone")
             {
-                var userObjStr = _cache.GetString($"mfa:verify:{request.VerifyId}") ?? "";
-                if (String.IsNullOrEmpty(userObjStr)) return JSONResult.ResponseError("验证Id错误");
-
-                curUser = JsonSerializer.Deserialize<User>(userObjStr);
+                if (currentUser is null || (purpose == "ChangeEmail" ? type != "Email" : type != "SMS"))
+                    return JSONResult.ResponseError("请先登录并选择正确操作");
+                applicationId = currentUser.LoginApplication;
             }
+            else if (purpose is not ("Login" or "Register")) return JSONResult.ResponseError("验证码用途错误");
 
-            // 应用为空时默认取用户的
-            if (request.ApplicationId is null)
+            if (string.IsNullOrWhiteSpace(destination)
+                || (type == "Email" ? !new EmailAddressAttribute().IsValid(destination) : !new PhoneAttribute().IsValid(destination)))
+                return JSONResult.ResponseError("目的地址错误");
+            var app = applicationId is null ? null : await _authCenterDbContext.Application.FindAsync(applicationId);
+            if (app is null) return JSONResult.ResponseError("未指定有效应用");
+
+            if (purpose == "Login")
             {
-                if (curUser is null)
-                {
-                    return JSONResult.ResponseError("未指定应用");
-                }
-                request.ApplicationId = curUser.LoginApplication;
+                currentUser = UserLookupRules.UniqueAlias(await _authCenterDbContext.User.Include(u => u.Group).AsNoTracking()
+                    .Where(UserLookupRules.ByAlias(destination)).Take(2).ToListAsync());
+                if (currentUser is null || !UserLookupRules.MatchesCodeDestination(currentUser, destination, type) || currentUser.IsForbidden
+                    || !UserLookupRules.AllowsLoginCode(app, type)
+                    || !app.GroupIds.Contains(currentUser.GroupId ?? 0) && !app.GroupIds.Contains(currentUser.Group?.TopId ?? 0))
+                    return JSONResult.ResponseError("用户不可用或不允许验证码登录");
             }
-
-
-            // 目的地为空是默认取用用户的
-            if (request.Destination == "")
-            {
-                if (curUser is null)
-                {
-                    return JSONResult.ResponseError("未指定目的地址");
-                }
-
-                if (request.AuthType == "Email")
-                {
-                    request.Destination = curUser.Email ?? "";
-                }
-
-                if (request.AuthType == "SMS")
-                {
-                    request.Destination = curUser.Phone ?? "";
-                }
-
-                if (request.Destination == "")
-                {
-                    return JSONResult.ResponseError("未指定目的地址");
-                }
-            }
-
-            var app = await _authCenterDbContext.Application.FindAsync(request.ApplicationId);
-            if (app == null)
-            {
-                return JSONResult.ResponseError("认证失效");
-            }
-
-            var captchaVerifyRes = VerifyCaptchaCode(app, request.CaptchaId, request.CaptchaCode, true);
-            if (captchaVerifyRes != "")
-            {
-                return JSONResult.ResponseError(captchaVerifyRes);
-            }
-
-            var mfaEnableId = Guid.NewGuid().ToString("N");
-            var random = new Random();
-            var code = random.Next(100000, 999999).ToString();
-
-            var providerItem = (from pItem in app.ProviderItems where pItem.Type == request.AuthType select pItem).FirstOrDefault();
-            if (providerItem is null)
-            {
-                return JSONResult.ResponseError("无邮件提供商");
-            }
-
-            var provider = await _authCenterDbContext.Provider.FindAsync(providerItem.ProviderId);
-            if (provider == null)
-            {
-                return JSONResult.ResponseError("无邮件提供商");
-            }
-
-            var sended = await _cache.GetStringAsync($"verification:code:{request.Destination}");
-            if (sended == "1")
-            {
-                return JSONResult.ResponseError("未过冷却期");
-            }
-
-            if (request.AuthType == "Email")
-            {
-                var body = provider.Body!.Replace("%code%", code);
-                if (!EmailUtils.SendEmail(provider.ConfigureUrl!, provider.Port!.Value, provider.EnableSSL!.Value,
-                    provider.ClientId!, provider.ClientSecret!, request.Destination, provider.Subject!, body))
-                {
-                    return JSONResult.ResponseError("发送失败");
-                }
-            }
-            else if (request.AuthType == "SMS")
-            {
-                var smsProvider = ISMSProvider.GetSMSProvider(provider);
-                if (!await smsProvider.SendSMS(request.Destination, [code]))
-                {
-                    return JSONResult.ResponseError("发送失败");
-                }
-            }
-            else
-            {
-                return JSONResult.ResponseError("未实现");
-            }
-
-            await _cache.SetStringAsync($"verification:code:{request.Destination}", "1", new DistributedCacheEntryOptions
-            {
-                AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(60),
-            });
-
-            await _cache.SetStringAsync($"verification:{provider.Type.ToLower()}:{HttpContext.Session.Id}:{mfaEnableId}", $"{code}:{0}:{request.Destination}", new DistributedCacheEntryOptions
-            {
-                AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(300),
-            });
-
-            return JSONResult.ResponseOk(new { mfaEnableId });
+            if (purpose == "Register") currentUser = null;
+            var captchaError = VerifyCaptchaCode(app, request.CaptchaId, request.CaptchaCode, true);
+            if (captchaError != "") return JSONResult.ResponseError(captchaError);
+            var providerItem = app.ProviderItems.FirstOrDefault(p => VerificationCodeService.NormalizeType(p.Type ?? "") == type);
+            var provider = providerItem is null ? null : await _authCenterDbContext.Provider.FindAsync(providerItem.ProviderId);
+            if (provider is null) return JSONResult.ResponseError("无相应提供商");
+            var result = await delivery.SendAsync(provider, new(HttpContext.Session.Id, type, destination, purpose,
+                currentUser?.Id ?? "", app.Id, currentUser?.SecurityStamp ?? "", challengeId), HttpContext.RequestAborted);
+            return result.Success ? JSONResult.ResponseOk(new { mfaEnableId = result.Id }) : JSONResult.ResponseError(result.Error);
         }
 
         [HttpPost("sendForgetPasswordLink", Name = "SendForgetPasswordLink")]
@@ -1032,14 +931,15 @@ namespace AuthCenter.Controllers
 
             var tokenId = Guid.NewGuid().ToString();
             var cert = app.Cert!;
-            var certKey = cert.ToSecurityKey();
+            var certKey = ProtocolKeys.CreateSigningKey(cert);
 
             var signingCredentials = new SigningCredentials(certKey, $"{cert.CryptoAlgorithm}{cert.CryptoSHASize}");
 
             app.AccessExpiredSecond = 300;
             var forgetToken = TokenUtil.GenerateToken(tokenId, user, app, signingCredentials, "forget_password", [], RequestUrl, "");
 
-            await _cache.SetStringAsync($"Login:Forget:Token:{tokenId}", "1", new DistributedCacheEntryOptions
+            await _cache.SetStringAsync($"Login:Forget:Token:{tokenId}", JsonSerializer.Serialize(new CachedUser
+            { Id = user.Id, SecurityStamp = user.SecurityStamp, LoginApplication = app.Id }), new DistributedCacheEntryOptions
             {
                 AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(300)
             });
@@ -1047,14 +947,33 @@ namespace AuthCenter.Controllers
             var resetLink = $"{RequestUrl}/auth/confirm-forget/{user.Group!.Name}?token={forgetToken}";
             var body = mProvider.LinkBody?.Replace("%link%", resetLink) ?? "";
 
-            EmailUtils.SendEmail(mProvider.ConfigureUrl!,
-                mProvider.Port!.Value,
-                mProvider.EnableSSL!.Value,
-                mProvider.ClientId!,
-                mProvider.ClientSecret!,
-                request.Destination,
-                mProvider.Subject!,
-                body);
+            bool sent;
+            try
+            {
+                sent = await EmailUtils.SendEmailAsync(mProvider.ConfigureUrl!,
+                    mProvider.Port!.Value,
+                    mProvider.EnableSSL!.Value,
+                    mProvider.ClientId!,
+                    mProvider.ClientSecret!,
+                    request.Destination,
+                    mProvider.Subject!,
+                    body, HttpContext.RequestAborted);
+            }
+            catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+            {
+                await _cache.RemoveAsync($"Login:Forget:Token:{tokenId}");
+                throw;
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception, "发送密码重置邮件失败");
+                sent = false;
+            }
+            if (!sent)
+            {
+                await _cache.RemoveAsync($"Login:Forget:Token:{tokenId}");
+                return JSONResult.ResponseError("邮件发送失败，请稍后重试");
+            }
 
             return JSONResult.ResponseOk();
         }
@@ -1063,51 +982,37 @@ namespace AuthCenter.Controllers
         [AllowAnonymous]
         public async Task<JSONResult> ResetPassword(ResetPasswordRequest request)
         {
-            var tokenObj = new JwtSecurityToken(request.ResetToken);
-
-            var jti = tokenObj.Claims.FirstOrDefault(c => c.Type == "jti")?.Value ?? "";
-
-            var isValid = await _cache.GetStringAsync($"Login:Forget:Token:{jti}");
-            if (isValid == null)
-            {
-                return JSONResult.ResponseError("链接已失效");
-            }
-
-            var clientId = tokenObj.Audiences.First();
-            if (clientId == null)
-            {
-                return JSONResult.ResponseError("应用不存在");
-            }
-
-            var app = _authCenterDbContext.Application.Where(app => app.ClientId == clientId).Include(p => p.Cert).First();
-
+            if (string.IsNullOrWhiteSpace(request.Password) || request.Password.Length < 8 || Encoding.UTF8.GetByteCount(request.Password) > 72)
+                return JSONResult.ResponseError("密码至少8字符且不超过72字节");
+            JwtSecurityToken token;
+            try { token = new JwtSecurityToken(request.ResetToken); }
+            catch (ArgumentException) { return JSONResult.ResponseError("链接已失效"); }
+            var jti = token.Id;
+            var key = $"Login:Forget:Token:{jti}";
+            var cached = await _cache.GetStringAsync(key);
+            var ticket = ReadTicket(cached);
+            var app = await _authCenterDbContext.Application.Include(a => a.Cert).FirstOrDefaultAsync(a => a.ClientId == token.Audiences.FirstOrDefault());
             try
             {
-                _ = TokenUtil.ValidateToken(request.ResetToken!, app, Request.GetDisplayUrl());
+                var claims = TokenUtil.ValidateToken(request.ResetToken, app, RequestUrl);
+                if (claims.FindFirstValue("token_type") != "forget_password") return JSONResult.ResponseError("令牌用途错误");
             }
-            catch
-            {
-                return JSONResult.ResponseError("应用不存在");
-            }
+            catch { return JSONResult.ResponseError("链接已失效"); }
+            var user = await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == token.Subject);
+            if (!MfaPolicy.IsCurrent(ticket, user) || ticket!.LoginApplication != app!.Id
+                || token.Claims.FirstOrDefault(c => c.Type == "security_stamp")?.Value != user!.SecurityStamp)
+                return JSONResult.ResponseError("链接已失效");
+            if (!await AtomicCache.RemoveStringIfEqualsAsync(redis, key, cached!)) return JSONResult.ResponseError("链接已使用");
 
-            var user = _authCenterDbContext.User.Where(user => user.Id == tokenObj.Subject).Include(p => p.Group).First();
-            if (user == null)
-            {
-                return JSONResult.ResponseError("用户不存在");
-            }
-
-            user.Password = BCrypt.Net.BCrypt.HashPassword(request.Password);
-            var affected = await _authCenterDbContext.User.Where(u => u.Id == user.Id)
-                .ExecuteUpdateAsync(s => s.SetProperty(u => u.Password, user.Password));
-
-            if (affected != 1)
-            {
-                return JSONResult.ResponseError("重置失败");
-            }
-
-            _ = _cache.RemoveAsync($"Login:Forget:Token:{jti}");
-
-            return JSONResult.ResponseOk();
+            var passwordHash = BCrypt.Net.BCrypt.HashPassword(request.Password);
+            var nextStamp = Guid.NewGuid().ToString("N");
+            await using var transaction = await _authCenterDbContext.Database.BeginTransactionAsync();
+            var affected = await _authCenterDbContext.User.Where(u => u.Id == user.Id && u.SecurityStamp == user.SecurityStamp)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.Password, passwordHash).SetProperty(u => u.SecurityStamp, nextStamp));
+            if (affected != 1) return JSONResult.ResponseError("重置失败，请重新申请链接");
+            await _authCenterDbContext.UserSessions.Where(s => s.UserId == user.Id).ExecuteDeleteAsync();
+            await transaction.CommitAsync();
+            return JSONResult.ResponseOk("密码已重置，所有旧会话已失效，请重新登录");
         }
 
         private string VerifyCaptchaCode(Application app, string captchaId, string captchaCode, bool mustVerify)

@@ -1,4 +1,4 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
 using AuthCenter.Models;
 using AuthCenter.Providers.SMSProvider;
 using AuthCenter.Utils;
@@ -78,12 +78,17 @@ namespace AuthCenter.Controllers
         }
 
         [HttpPost("testSendEmail", Name = "TestEmailProvider")]
-        public JSONResult TestSendEmail(ProviderViewModel provider)
+        public async Task<JSONResult> TestSendEmail(ProviderViewModel provider, CancellationToken cancellationToken)
         {
             try
             {
                 var body = provider.Body!.Replace("%code%", "123456");
-                EmailUtils.SendEmail(provider.ConfigureUrl!, provider.Port!.Value, provider.EnableSSL!.Value, provider.ClientId!, provider.ClientSecret!, provider.Destination!, provider.Subject!, body);
+                await EmailUtils.SendEmailAsync(provider.ConfigureUrl!, provider.Port!.Value, provider.EnableSSL!.Value,
+                    provider.ClientId!, provider.ClientSecret!, provider.Destination!, provider.Subject!, body, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {

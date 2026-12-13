@@ -1,18 +1,20 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
 using AuthCenter.Handler;
 using AuthCenter.Models;
 using AuthCenter.Providers.StorageProvider;
+using AuthCenter.Services;
 using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
+using AuthCenter.ViewModels.Response;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.Extensions.Caching.Distributed;
+using NPOI.SS.UserModel;
 using NPOI.XSSF.UserModel;
 using SkiaSharp;
 using System.ComponentModel.DataAnnotations;
-using System.Linq.Expressions;
+using System.Text.Json;
 
 namespace AuthCenter.Controllers
 {
@@ -24,13 +26,15 @@ namespace AuthCenter.Controllers
         private readonly IDistributedCache _cache;
         private readonly AuthCenterDbContext _authCenterDbContext;
         private readonly IConfiguration _configuration;
+        private readonly IVerificationCodeService _verificationCodes;
 
-        public UserController(ILogger<UserController> logger, IDistributedCache cache, AuthCenterDbContext authCenterDbContext, IConfiguration configuration)
+        public UserController(ILogger<UserController> logger, IDistributedCache cache, AuthCenterDbContext authCenterDbContext, IConfiguration configuration, IVerificationCodeService verificationCodes)
         {
             _logger = logger;
             _cache = cache;
             _authCenterDbContext = authCenterDbContext;
             _configuration = configuration;
+            _verificationCodes = verificationCodes;
         }
 
         [HttpGet("list", Name = "GetUserList")]
@@ -55,258 +59,287 @@ namespace AuthCenter.Controllers
 
         [HttpGet(Name = "GetUser")]
         [Authorize(Roles = "admin")]
-        public JSONResult Get(string id)
+        public async Task<JSONResult> Get(string id)
         {
-            var user = _authCenterDbContext.User.Where(u => u.Id == id).First();
-            if (user == null)
-            {
-                return JSONResult.ResponseError("无此用户");
-            }
-            user.Password = "";
-            return JSONResult.ResponseOk(user);
+            var user = await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == id);
+            return user is null
+                ? JSONResult.ResponseError("无此用户")
+                : JSONResult.ResponseOk(UserProfileResponse.FromUser(user));
         }
 
         [HttpPost(Name = "AddUser")]
         [Authorize(Roles = "admin")]
-        public JSONResult Add(User user)
+        public async Task<JSONResult> Add(CreateUserRequest request)
         {
-            _logger.LogInformation(User.Identity?.Name ?? "fail");
+            if (string.IsNullOrWhiteSpace(request.Id) || string.IsNullOrWhiteSpace(request.Name))
+                return JSONResult.ResponseError("用户ID和姓名不能为空");
+            if (await _authCenterDbContext.User.AnyAsync(u => u.Id == request.Id))
+                return JSONResult.ResponseError("用户ID已存在，请使用更新接口");
+            if (request.GroupId is > 0 && !await _authCenterDbContext.Group.AnyAsync(g => g.Id == request.GroupId))
+                return JSONResult.ResponseError("无此群组");
 
-            user.Password = BCrypt.Net.BCrypt.HashPassword(user.Password);
-
-            var state = _authCenterDbContext.User.Upsert(user).On(c => c.Id).Run();
-
+            try
+            {
+                _authCenterDbContext.User.Add(AccountSecurity.Create(request));
+                await _authCenterDbContext.SaveChangesAsync();
+            }
+            catch (ValidationException exception)
+            {
+                return JSONResult.ResponseError(exception.Message);
+            }
+            catch (DbUpdateException)
+            {
+                // Also covers a concurrent duplicate-ID create. Never upsert over an existing account.
+                return JSONResult.ResponseError("创建失败，请检查用户ID、邮箱或手机号是否已存在");
+            }
             return JSONResult.ResponseOk("成功");
         }
 
         [HttpPost("importUser", Name = "ImportUser")]
         [Authorize(Roles = "admin")]
-        public JSONResult ImportUser([FromForm] int groupId)
+        public async Task<JSONResult> ImportUser([FromForm] int? groupId)
         {
-            var file = Request.Form.Files[0];
-            var workbook = new XSSFWorkbook(file.OpenReadStream());
-            if (workbook == null)
-            {
-                return JSONResult.ResponseError("空Excel");
-            }
+            var file = Request.Form.Files.FirstOrDefault();
+            if (file is null || file.Length == 0) return JSONResult.ResponseError("空Excel");
+            if (file.Length > 10 * 1024 * 1024) return JSONResult.ResponseError("Excel不能超过10MB");
+            int? targetGroupId = groupId > 0 ? groupId : null;
+            if (targetGroupId.HasValue && !await _authCenterDbContext.Group.AnyAsync(g => g.Id == targetGroupId))
+                return JSONResult.ResponseError("无此群组");
+
+            using var stream = file.OpenReadStream();
+            using var workbook = new XSSFWorkbook(stream);
+            if (workbook.NumberOfSheets == 0) return JSONResult.ResponseError("空Excel");
             var sheet = workbook.GetSheetAt(0);
-
             var headerRow = sheet.GetRow(sheet.FirstRowNum);
-            Dictionary<string, int> headerDict = [];
-            for (var i = 0; i < headerRow.LastCellNum; i++)
-            {
-                var cellVal = headerRow.GetCell(i).ToString();
-                if (String.IsNullOrEmpty(cellVal))
-                {
-                    continue;
-                }
+            if (headerRow is null) return JSONResult.ResponseError("Excel缺少表头");
+            if (sheet.LastRowNum - sheet.FirstRowNum > 5000) return JSONResult.ResponseError("每次最多导入5000个用户");
 
-                headerDict.Add(cellVal, i);
+            var formatter = new DataFormatter();
+            var headers = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (var index = 0; index < headerRow.LastCellNum; index++)
+            {
+                var header = formatter.FormatCellValue(headerRow.GetCell(index)).Trim();
+                if (header.Length == 0) continue;
+                if (!AccountImportRow.AllowedColumns.Contains(header))
+                    return JSONResult.ResponseError($"不允许导入列：{header}");
+                if (!headers.TryAdd(header, index)) return JSONResult.ResponseError($"重复的Excel列：{header}");
             }
+            if (!headers.ContainsKey("Id")) return JSONResult.ResponseError("Excel缺少Id列");
 
-            var userType = typeof(User);
-            var fields = userType.GetProperties();
-
-            var addUserList = new List<User>();
-            var failUserList = new List<User>();
-
-            for (var i = 1; i <= sheet.LastRowNum; i++)
+            var rows = new List<(int Number, AccountImportRow Account)>();
+            var failures = new List<object>();
+            var seenIds = new HashSet<string>(StringComparer.Ordinal);
+            for (var index = sheet.FirstRowNum + 1; index <= sheet.LastRowNum; index++)
             {
-                var row = sheet.GetRow(i);
-                var user = new User();
-
-                foreach (var field in fields)
+                var row = sheet.GetRow(index);
+                if (row is null) continue;
+                var cells = headers.ToDictionary(h => h.Key,
+                    h => (string?)formatter.FormatCellValue(row.GetCell(h.Value)), StringComparer.OrdinalIgnoreCase);
+                if (cells.Values.All(string.IsNullOrWhiteSpace)) continue;
+                try
                 {
-                    if (!headerDict.ContainsKey(field.Name))
-                    {
-                        continue;
-                    }
+                    var account = AccountImportRow.Parse(cells);
+                    if (!seenIds.Add(account.Id)) throw new ValidationException("同一文件包含重复用户ID");
+                    rows.Add((index + 1, account));
+                }
+                catch (ValidationException exception)
+                {
+                    failures.Add(new { Row = index + 1, Id = cells.GetValueOrDefault("Id"), Name = cells.GetValueOrDefault("Name"), Message = exception.Message });
+                }
+            }
+            if (rows.Count == 0 && failures.Count == 0) return JSONResult.ResponseError("没有可导入的用户");
+            if (failures.Count != 0) return ImportValidationFailure(failures);
 
-                    var key = headerDict[field.Name];
-
-                    object? cellVal = "";
-                    if (field.PropertyType == typeof(string))
+            var ids = rows.Select(row => row.Account.Id).ToArray();
+            var existingUsers = await _authCenterDbContext.User.Where(u => ids.Contains(u.Id)).ToDictionaryAsync(u => u.Id);
+            var importedUsers = new List<User>();
+            var changedIds = new List<string>();
+            foreach (var row in rows)
+            {
+                try
+                {
+                    if (existingUsers.TryGetValue(row.Account.Id, out var existing))
                     {
-                        cellVal = row.GetCell(key)?.ToString() ?? null;
-                    }
-                    else if (field.PropertyType == typeof(int) || field.PropertyType == typeof(int?))
-                    {
-                        cellVal = (int)row.GetCell(key).NumericCellValue;
-                    }
-                    else if (field.PropertyType == typeof(bool) || field.PropertyType == typeof(bool?))
-                    {
-                        cellVal = row.GetCell(key).ToString() == "T";
-                    }
-                    else if (field.PropertyType == typeof(string[]))
-                    {
-                        var cellStr = row.GetCell(key).ToString() ?? "";
-                        if (cellStr == "")
-                        {
-                            cellVal = Array.Empty<string>();
-                        }
-                        else
-                        {
-                            cellVal = cellStr.Split(",");
-                        }
-
+                        if (row.Account.ApplyTo(existing, targetGroupId, User, groupIdProvided: groupId.HasValue)) changedIds.Add(existing.Id);
+                        importedUsers.Add(existing);
                     }
                     else
                     {
-                        continue;
+                        // New accounts require their own Name and plaintext Password; updates may omit either.
+                        if (string.IsNullOrWhiteSpace(row.Account.Name)) throw new ValidationException("新用户姓名不能为空");
+                        var added = row.Account.Create(targetGroupId);
+                        _authCenterDbContext.User.Add(added);
+                        importedUsers.Add(added);
                     }
-
-                    field.SetValue(user, cellVal);
                 }
-
-                if (String.IsNullOrEmpty(user.Id)) continue;
-                user.GroupId = groupId;
-
-                var context = new ValidationContext(user);
-                var validationResults = new List<ValidationResult>();
-                bool isValid = Validator.TryValidateObject(user, context, validationResults, true);
-
-                if (!isValid)
+                catch (ValidationException exception)
                 {
-                    failUserList.Add(user);
-                    continue;
+                    failures.Add(new { Row = row.Number, row.Account.Id, row.Account.Name, Message = exception.Message });
                 }
-
-                addUserList.Add(user);
             }
-
-            var upsertedUser = _authCenterDbContext.User.UpsertRange(addUserList).On(u => u.Id).RunAndReturn();
-
+            // Validate the whole file before saving anything. All accepted rows commit or roll back together.
+            if (failures.Count != 0) return ImportValidationFailure(failures);
+            List<UserSession> sessions;
+            await using (var transaction = await _authCenterDbContext.Database.BeginTransactionAsync())
+            {
+                try
+                {
+                    sessions = await _authCenterDbContext.UserSessions.Where(s => changedIds.Contains(s.UserId)).AsNoTracking().ToListAsync();
+                    await _authCenterDbContext.UserSessions.Where(s => changedIds.Contains(s.UserId)).ExecuteDeleteAsync();
+                    await _authCenterDbContext.SaveChangesAsync();
+                    await transaction.CommitAsync();
+                }
+                catch (DbUpdateException)
+                {
+                    return JSONResult.ResponseError("导入失败，请检查用户ID、邮箱、手机号和群组；未写入任何用户");
+                }
+            }
+            await RemoveSessionCachesAsync(sessions);
             return JSONResult.ResponseOk(new
             {
-                SuccessImportList = upsertedUser.Select(u => new { u.Id, u.Name, u.Email, u.Phone, u.Roles, u.IsAdmin }),
-                FailImportList = failUserList.Select(u => new { u.Id, u.Name, u.Email, u.Phone, u.Roles, u.IsAdmin }),
+                SuccessImportList = importedUsers.Select(u => new { u.Id, u.Name, u.Email, u.Phone, u.Roles, u.IsAdmin }),
+                FailImportList = Array.Empty<object>(),
+                CreatedCount = importedUsers.Count(u => !existingUsers.ContainsKey(u.Id)),
+                UpdatedCount = existingUsers.Count,
             });
         }
 
+        private static JSONResult ImportValidationFailure(List<object> failures) => new()
+        {
+            code = -1,
+            message = "导入校验失败，未写入任何用户",
+            data = new { SuccessImportList = Array.Empty<object>(), FailImportList = failures },
+        };
+
         [HttpPut(Name = "UpdateUser")]
         [Authorize(Roles = "admin,user")]
-        public JSONResult Update(User user)
+        public async Task<JSONResult> Update(UpdateUserRequest request)
         {
-            if (User.IsInRole("user") && User.Identity?.Name != user.Id)
-            {
-                return JSONResult.ResponseError("无权修改");
-            }
+            if (!AccountSecurity.CanUpdate(User, request.Id)) return JSONResult.ResponseError("无权修改");
+            if (string.IsNullOrWhiteSpace(request.Name)) return JSONResult.ResponseError("姓名不能为空");
+            if (User.IsInRole("admin") && request.GroupIdProvided && request.GroupId is > 0
+                && !await _authCenterDbContext.Group.AnyAsync(g => g.Id == request.GroupId))
+                return JSONResult.ResponseError("无此群组");
 
-            _authCenterDbContext.User.Where(u => u.Id == user.Id).ExecuteUpdate(s =>
+            var user = await _authCenterDbContext.User.FirstOrDefaultAsync(u => u.Id == request.Id);
+            if (user is null) return JSONResult.ResponseError("无此用户");
+            var changed = AccountSecurity.ApplyUpdate(user, request, User);
+            List<UserSession> sessions = [];
+            await using (var transaction = await _authCenterDbContext.Database.BeginTransactionAsync())
             {
-                s.SetProperty(u => u.Name, user.Name);
-                if (user.IsAdmin)
+                try
                 {
-                    s.SetProperty(u => u.Id, user.Id)
-                    .SetProperty(u => u.Roles, user.Roles)
-                    .SetProperty(u => u.Email, user.Email)
-                    .SetProperty(u => u.Phone, user.Phone)
-                    .SetProperty(u => u.GroupId, user.GroupId)
-                    .SetProperty(u => u.IsAdmin, user.IsAdmin);
+                    if (changed)
+                    {
+                        sessions = await _authCenterDbContext.UserSessions.Where(s => s.UserId == user.Id).AsNoTracking().ToListAsync();
+                        await _authCenterDbContext.UserSessions.Where(s => s.UserId == user.Id).ExecuteDeleteAsync();
+                    }
+                    await _authCenterDbContext.SaveChangesAsync();
+                    await transaction.CommitAsync();
                 }
-            });
-
-            return JSONResult.ResponseOk("成功");
+                catch (DbUpdateException)
+                {
+                    return JSONResult.ResponseError("更新失败，请检查邮箱、手机号是否重复或重新加载用户");
+                }
+            }
+            await RemoveSessionCachesAsync(sessions);
+            return changed && user.Id == User.Identity?.Name
+                ? JSONResult.ResponseOk(new { requireReLogin = true }, "安全信息已修改，请重新登录")
+                : JSONResult.ResponseOk("成功");
         }
 
         [HttpPost("updateSafeInfo", Name = "UpdateSafeInfo")]
         [Authorize(Roles = "admin,user")]
         public async Task<JSONResult> UpdateSafeInfo(ModifySafeInfoRequest request)
         {
-            var userId = await _cache.GetStringAsync($"Auth:Verify:{request.Type}:{request.VerifyCode}");
-            if (userId != User.Identity!.Name)
+            if (request.Type is not ("Email" or "Phone" or "Password")) return JSONResult.ResponseError("未知类型");
+            if (HttpContext.Items["user"] is not User authenticatedUser || string.IsNullOrWhiteSpace(request.VerifyCode))
+                return JSONResult.ResponseError("认证失效");
+            var curUser = await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == User.Identity!.Name);
+            if (!AccountSecurity.IsCurrent(curUser, authenticatedUser.SecurityStamp)) return JSONResult.ResponseError("认证失效");
+
+            var ticketKey = $"Auth:Verify:{request.Type}:{request.VerifyCode}";
+            var ticketJson = await _cache.GetStringAsync(ticketKey);
+            CachedUser? ticket;
+            try
+            {
+                ticket = string.IsNullOrWhiteSpace(ticketJson) ? null : JsonSerializer.Deserialize<CachedUser>(ticketJson);
+            }
+            catch (JsonException)
             {
                 return JSONResult.ResponseError("认证失效");
             }
-
-            var curUser = HttpContext.Items["user"] as User;
-
-            var app = await _authCenterDbContext.Application.FindAsync(curUser!.LoginApplication);
-
-            var realType = request.Type;
-            if (realType == "Phone") realType = "SMS";
-
-            var providerItem = (from pItem in app?.ProviderItems where pItem.Type == realType select pItem).FirstOrDefault();
-
-            if (app == null)
-            {
+            if (ticket is null || ticket.Id != curUser!.Id || ticket.SessionId != HttpContext.Session.Id
+                || !AccountSecurity.IsCurrent(curUser, ticket.SecurityStamp))
                 return JSONResult.ResponseError("认证失效");
+            var app = await _authCenterDbContext.Application.FindAsync(authenticatedUser.LoginApplication);
+            if (app is null) return JSONResult.ResponseError("认证失效");
+
+            string? passwordHash = null;
+            var destination = (request.Type == "Email" ? request.Email : request.Phone)?.Trim() ?? "";
+            if (request.Type == "Password")
+            {
+                try { passwordHash = AccountSecurity.HashPassword(request.NewPassword); }
+                catch (ValidationException exception) { return JSONResult.ResponseError(exception.Message); }
+            }
+            else
+            {
+                var type = request.Type == "Email" ? "Email" : "SMS";
+                if (string.IsNullOrWhiteSpace(destination)
+                    || (type == "Email" ? !new EmailAddressAttribute().IsValid(destination) : !new PhoneAttribute().IsValid(destination)))
+                    return JSONResult.ResponseError("联系方式格式错误");
+                if (!app.ProviderItems.Any(provider => provider.Type == type))
+                    return JSONResult.ResponseError("此应用未配置联系方式验证");
+                var duplicate = type == "Email"
+                    ? await _authCenterDbContext.User.AnyAsync(u => u.Id != curUser.Id && u.Email == destination)
+                    : await _authCenterDbContext.User.AnyAsync(u => u.Id != curUser.Id && u.Phone == destination);
+                if (duplicate) return JSONResult.ResponseError("此联系方式已被使用");
+                var context = new VerificationCodeContext(HttpContext.Session.Id, type, destination,
+                    request.Type == "Email" ? "ChangeEmail" : "ChangePhone", curUser.Id, app.Id, curUser.SecurityStamp);
+                if (!await _verificationCodes.VerifyAsync(request.CodeId, context, request.Code))
+                    return JSONResult.ResponseError("验证码错误或已失效");
             }
 
-            if (request.Type == "Email")
+            var stamp = Guid.NewGuid().ToString("N");
+            var now = DateTime.UtcNow;
+            List<UserSession> sessions;
+            await using (var transaction = await _authCenterDbContext.Database.BeginTransactionAsync())
             {
-                if (providerItem is not null)
+                // A conditional write prevents concurrent reuse of a recent-auth ticket even before cache removal.
+                var query = _authCenterDbContext.User.Where(u => u.Id == curUser.Id && !u.IsForbidden && u.SecurityStamp == ticket.SecurityStamp);
+                var affected = await query.ExecuteUpdateAsync(setter =>
                 {
-                    var secret = await _cache.GetStringAsync($"verification:email:{request.CodeId}");
-                    if (String.IsNullOrEmpty(secret))
+                    setter.SetProperty(u => u.SecurityStamp, stamp).SetProperty(u => u.UpdatedAt, now);
+                    if (request.Type == "Password")
                     {
-                        return JSONResult.ResponseError("认证失效");
+                        setter.SetProperty(u => u.Password, passwordHash);
                     }
-
-                    var res = secret.Split(':');
-                    var validTime = Convert.ToInt32(res[1]);
-                    var code = res[0];
-                    if (Convert.ToInt32(validTime) == 0)
+                    else if (request.Type == "Email")
                     {
-                        await _cache.RemoveAsync($"verification:email:{request.CodeId}");
-                        return JSONResult.ResponseError("验证码失效");
+                        var changed = !string.Equals(curUser.Email, destination, StringComparison.Ordinal);
+                        var preferred = changed && curUser.PreferredMfaType == "Email" ? "" : curUser.PreferredMfaType;
+                        setter.SetProperty(u => u.Email, destination).SetProperty(u => u.EmailVerified, true)
+                            .SetProperty(u => u.EnableEmailMfa, changed ? false : curUser.EnableEmailMfa)
+                            .SetProperty(u => u.PreferredMfaType, preferred);
                     }
-
-
-                    if (code != request.Code)
+                    else
                     {
-                        await _cache.SetStringAsync($"verification:email:{request.CodeId}", $"{code}:{validTime - 1}", new DistributedCacheEntryOptions
-                        {
-                            AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(300),
-                        });
-                        return JSONResult.ResponseError("认证失效");
+                        var changed = !string.Equals(curUser.Phone, destination, StringComparison.Ordinal);
+                        var preferred = changed && curUser.PreferredMfaType is "SMS" or "Phone" ? "" : curUser.PreferredMfaType;
+                        setter.SetProperty(u => u.Phone, destination).SetProperty(u => u.PhoneVerified, true)
+                            .SetProperty(u => u.EnablePhoneMfa, changed ? false : curUser.EnablePhoneMfa)
+                            .SetProperty(u => u.PreferredMfaType, preferred);
                     }
-                }
-
-                _authCenterDbContext.User.Where(u => u.Id == curUser.Id).ExecuteUpdate(s => s.SetProperty(u => u.Email, request.Email).SetProperty(u => u.EmailVerified, true));
-                return JSONResult.ResponseOk();
+                });
+                if (affected != 1) return JSONResult.ResponseError("认证失效，请重新登录");
+                sessions = await _authCenterDbContext.UserSessions.Where(s => s.UserId == curUser.Id).AsNoTracking().ToListAsync();
+                await _authCenterDbContext.UserSessions.Where(s => s.UserId == curUser.Id).ExecuteDeleteAsync();
+                await transaction.CommitAsync();
             }
-            else if (request.Type == "Phone")
-            {
-                if (providerItem is not null)
-                {
-                    var secret = await _cache.GetStringAsync($"verification:sms:{request.CodeId}");
-                    if (String.IsNullOrEmpty(secret))
-                    {
-                        return JSONResult.ResponseError("认证失效");
-                    }
-
-                    var res = secret.Split(':');
-                    var validTime = Convert.ToInt32(res[1]);
-                    var code = res[0];
-                    if (Convert.ToInt32(validTime) == 0)
-                    {
-                        await _cache.RemoveAsync($"verification:sms:{request.CodeId}");
-                        return JSONResult.ResponseError("验证码失效");
-                    }
-
-
-                    if (code != request.Code)
-                    {
-                        await _cache.SetStringAsync($"verification:sms:{request.CodeId}", $"{code}:{validTime - 1}", new DistributedCacheEntryOptions
-                        {
-                            AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(300),
-                        });
-                        return JSONResult.ResponseError("认证失效");
-                    }
-                }
-
-                _authCenterDbContext.User.Where(u => u.Id == curUser.Id).ExecuteUpdate(s => s.SetProperty(u => u.Phone, request.Phone).SetProperty(u => u.PhoneVerified, true));
-                return JSONResult.ResponseOk();
-            }
-            else if (request.Type == "Password")
-            {
-                var encryptedPassword = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
-                _authCenterDbContext.User.Where(u => u.Id == curUser.Id).ExecuteUpdate(s => s.SetProperty(u => u.Password, encryptedPassword));
-                return JSONResult.ResponseOk();
-            }
-
-            return JSONResult.ResponseError("未知类型");
+            await _cache.RemoveAsync(ticketKey);
+            await RemoveSessionCachesAsync(sessions);
+            return JSONResult.ResponseOk(new { requireReLogin = true },
+                request.Type == "Password" ? "密码已修改，请重新登录" : "联系方式已修改，请重新登录");
         }
 
         [HttpPost("updateAvatar", Name = "UpdateAvatar")]
@@ -382,74 +415,105 @@ namespace AuthCenter.Controllers
 
         [HttpPost("unBindThirdPart", Name = "UnBindThirdPart")]
         [Authorize(Roles = "admin,user")]
-        public async Task<JSONResult> UnBindThirdPart(UserThirdpartInfo userThirdpartInfo)
+        public async Task<JSONResult> UnBindThirdPart(UnbindThirdPartyRequest request)
         {
-            if (userThirdpartInfo.UserId != User.Identity!.Name && !User.IsInRole("admin"))
+            if (!AccountSecurity.CanUpdate(User, request.UserId)) return JSONResult.ResponseError("无权操作");
+            List<UserSession> sessions;
+            await using (var transaction = await _authCenterDbContext.Database.BeginTransactionAsync())
             {
-                return JSONResult.ResponseError("无权操作");
+                var deleted = await _authCenterDbContext.UserThirdpartInfos
+                    .Where(binding => binding.ProviderName == request.ProviderName && binding.UserId == request.UserId).ExecuteDeleteAsync();
+                if (deleted != 1) return JSONResult.ResponseError("删除失败");
+                var stamp = Guid.NewGuid().ToString("N");
+                var affected = await _authCenterDbContext.User.Where(u => u.Id == request.UserId)
+                    .ExecuteUpdateAsync(setter => setter.SetProperty(u => u.SecurityStamp, stamp).SetProperty(u => u.UpdatedAt, DateTime.UtcNow));
+                if (affected != 1) return JSONResult.ResponseError("用户无效");
+                sessions = await _authCenterDbContext.UserSessions.Where(s => s.UserId == request.UserId).AsNoTracking().ToListAsync();
+                await _authCenterDbContext.UserSessions.Where(s => s.UserId == request.UserId).ExecuteDeleteAsync();
+                await transaction.CommitAsync();
             }
-
-            var res = await _authCenterDbContext.UserThirdpartInfos
-                .Where(uti => uti.ProviderName == userThirdpartInfo.ProviderName && uti.UserId == userThirdpartInfo.UserId)
-                .ExecuteDeleteAsync();
-
-            if (res != 1)
-            {
-                return JSONResult.ResponseError("删除失败");
-            }
-            return JSONResult.ResponseOk();
+            await RemoveSessionCachesAsync(sessions);
+            return request.UserId == User.Identity?.Name
+                ? JSONResult.ResponseOk(new { requireReLogin = true }, "绑定已移除，请重新登录")
+                : JSONResult.ResponseOk();
         }
 
         [HttpDelete(Name = "DeleteUser")]
         [Authorize(Roles = "admin")]
-        public JSONResult Delete(string id)
+        public async Task<JSONResult> Delete(string id)
         {
-            if (id == "admin")
+            if (id == "admin") return JSONResult.ResponseError("无法删除主管理，请尝试禁用功能");
+            List<UserSession> sessions;
+            await using (var transaction = await _authCenterDbContext.Database.BeginTransactionAsync())
             {
-                return JSONResult.ResponseError("无法删除主管理，请尝试禁用功能");
+                // Lock the account row before deleting children. Enrollment/binding writers lock/check this same row.
+                var revokedStamp = Guid.NewGuid().ToString("N");
+                var locked = await _authCenterDbContext.User.Where(u => u.Id == id)
+                    .ExecuteUpdateAsync(setter => setter.SetProperty(u => u.SecurityStamp, revokedStamp));
+                if (locked != 1) return JSONResult.ResponseError("无此用户");
+                sessions = await _authCenterDbContext.UserSessions.Where(s => s.UserId == id).AsNoTracking().ToListAsync();
+                await _authCenterDbContext.UserSessions.Where(s => s.UserId == id).ExecuteDeleteAsync();
+                await _authCenterDbContext.WebAuthnCredential.Where(credential => credential.UserId == id).ExecuteDeleteAsync();
+                await _authCenterDbContext.UserThirdpartInfos.Where(binding => binding.UserId == id).ExecuteDeleteAsync();
+                if (await _authCenterDbContext.User.Where(u => u.Id == id).ExecuteDeleteAsync() != 1)
+                    return JSONResult.ResponseError("删除失败");
+                await transaction.CommitAsync();
             }
-
-            var effected = _authCenterDbContext.User.Where(u => u.Id == id).ExecuteDelete();
-            if (effected == 0)
-            {
-                return JSONResult.ResponseError("删除失败");
-            }
-
+            // Leftover cache entries cannot authenticate a recreated ID: its SecurityStamp is newly generated.
+            await RemoveSessionCachesAsync(sessions);
             return JSONResult.ResponseOk("成功");
+        }
+
+        private async Task RemoveSessionCachesAsync(IEnumerable<UserSession> sessions)
+        {
+            foreach (var session in sessions)
+            {
+                var keys = new HashSet<string>(StringComparer.Ordinal)
+                {
+                    $"Login:Auth:{session.SessionId}",
+                    $"Login:OAuth:Token:{session.SessionId}",
+                    $"Login:OAuth:Code:{session.SessionId}",
+                };
+                if (!string.IsNullOrEmpty(session.LoginToken)) keys.Add($"Login:Auth:{session.LoginToken}");
+                foreach (var key in keys)
+                {
+                    try { await _cache.RemoveAsync(key); }
+                    catch (Exception exception)
+                    {
+                        // The DB generation check is authoritative even when Redis revocation is unavailable.
+                        _logger.LogWarning(exception, "清理用户 {UserId} 的旧会话缓存失败，凭证世代检查仍会拒绝旧凭证", session.UserId);
+                    }
+                }
+            }
         }
 
         [HttpGet("myInfo", Name = "GetMyInfo")]
         [Authorize(Roles = "admin,user")]
-        public JSONResult GetMyInfo()
+        public async Task<JSONResult> GetMyInfo()
         {
-            if (User.Identity == null)
+            if (string.IsNullOrEmpty(User.Identity?.Name))
             {
                 Response.StatusCode = 401;
                 return JSONResult.ResponseError("用户信息无效");
             }
-            var user = _authCenterDbContext.User.Where(u => u.Id == User.Identity.Name).Include(p => p.Group).FirstOrDefault();
-            if (user == null)
+            var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group)
+                .FirstOrDefaultAsync(u => u.Id == User.Identity.Name);
+            if (user is null || user.IsForbidden)
             {
                 Response.StatusCode = 401;
                 return JSONResult.ResponseError("用户无效");
             }
-            if (user.Group != null)
+            user.LoginApplication = (HttpContext.Items["user"] as User)?.LoginApplication ?? 0;
+            var inheritedRoles = new List<string>();
+            if (user.Group is not null)
             {
-                var parentGroupNames = user.Group.Name.Split('/');
-                var groupChainRoleList = _authCenterDbContext.Group
-                    .Where(u => parentGroupNames.Contains(u.Name))
-                    .Select(u => u.DefaultRoles).AsNoTracking().ToArray();
-                foreach (var groupChainRole in groupChainRoleList)
-                {
-                    user.Roles = [.. user.Roles.Union(groupChainRole)];
-                }
+                var chain = user.Group.ParentChain;
+                var groupRoles = await _authCenterDbContext.Group.AsNoTracking()
+                    .Where(g => g.Id == user.GroupId || g.ParentChain != "" && (g.ParentChain == chain || chain.StartsWith(g.ParentChain + "/")))
+                    .Select(g => g.DefaultRoles).ToListAsync();
+                inheritedRoles.AddRange(groupRoles.SelectMany(roles => roles));
             }
-
-            user.Password = "";
-            user.Group = null;
-            user.TotpSecret = "";
-
-            return JSONResult.ResponseOk(user);
+            return JSONResult.ResponseOk(UserProfileResponse.FromUser(user, AccountSecurity.EffectiveRoles(user, inheritedRoles)));
         }
 
         [HttpGet("myThirdPartBind", Name = "GetMyThirdPartBind")]
@@ -523,13 +587,13 @@ namespace AuthCenter.Controllers
                 return Unauthorized();
             }
 
-            return Json(new
+            var claims = UserInfoScopeRules.Claims(user, HttpContext.Items["scope"]);
+            if (claims is null)
             {
-                sub = user.Id,
-                name = user.Name,
-                email = user.Email,
-                email_verified = user.EmailVerified
-            });
+                Response.Headers.Append("WWW-Authenticate", "Bearer error=\"insufficient_scope\", scope=\"openid\"");
+                return StatusCode(StatusCodes.Status403Forbidden, new { error = "insufficient_scope" });
+            }
+            return Json(claims);
         }
     }
 }

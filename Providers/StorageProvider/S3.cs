@@ -1,74 +1,59 @@
-﻿using Amazon;
+using Amazon;
 using Amazon.S3;
 using Amazon.S3.Model;
 
-namespace AuthCenter.Providers.StorageProvider
+namespace AuthCenter.Providers.StorageProvider;
+
+public class S3(string accessKey, string accessSecret, string endpoint, string bucket, string region,
+    string prefix, string urlStyle, IAmazonS3? client = null) : IStorageProvider
 {
-    public class S3(string accessKey, string accessSecret, string endpoint, string bucket, string region, string prefix, string urlStyle) : IStorageProvider
+    private readonly string _prefix = StoragePaths.NormalizePrefix(prefix);
+    private readonly IAmazonS3 _client = client ?? new AmazonS3Client(accessKey, accessSecret, new AmazonS3Config
     {
-        private readonly string _accessKey = accessKey;
-        private readonly string _accessKeySecret = accessSecret;
-        private readonly string _prefix = prefix;
-        private readonly string _bucket = bucket;
-        private readonly string _urlStyle = urlStyle;
-        private readonly string _endpoint = endpoint;
+        RegionEndpoint = RegionEndpoint.GetBySystemName(region),
+        ServiceURL = endpoint,
+        ForcePathStyle = urlStyle != "Virtual-Host",
+        RequestChecksumCalculation = Amazon.Runtime.RequestChecksumCalculation.WHEN_REQUIRED,
+    });
 
-        private readonly AmazonS3Client client = new(accessKey, accessSecret, new AmazonS3Config
+    public async Task<StorageFileInfo> AddFile(Stream fileStream, string filename, string extension)
+    {
+        var newFilename = StoragePaths.NewFilename(extension);
+        var key = StoragePaths.ObjectKey(_prefix, newFilename);
+        var request = new PutObjectRequest
         {
-            RegionEndpoint = RegionEndpoint.GetBySystemName(region),
-            ServiceURL = endpoint,
-            RequestChecksumCalculation = Amazon.Runtime.RequestChecksumCalculation.WHEN_REQUIRED,
-        });
+            BucketName = bucket,
+            Key = key,
+            InputStream = fileStream,
+            // Public access is a bucket-policy decision; do not send incompatible object ACLs.
+        };
+        await _client.PutObjectAsync(request);
+        return new StorageFileInfo { Name = newFilename, Path = BuildPublicUrl(endpoint, bucket, key, urlStyle) };
+    }
 
-        public async Task<StorageFileInfo> AddFile(Stream fileStream, string filename, string extension)
+    public async Task<bool> RemoveFile(string filename)
+    {
+        string key;
+        try { key = StoragePaths.ObjectKey(_prefix, filename); }
+        catch (ArgumentException) { return false; }
+        await _client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = bucket, Key = key });
+        return true;
+    }
+
+    public static string BuildPublicUrl(string endpoint, string bucket, string key, string urlStyle)
+    {
+        var builder = new UriBuilder(endpoint);
+        if (builder.Scheme is not ("http" or "https") || builder.UserName.Length > 0 || builder.Password.Length > 0)
+            throw new ArgumentException("S3 endpoint必须是HTTP(S)地址", nameof(endpoint));
+        var basePath = builder.Path.TrimEnd('/');
+        if (urlStyle == "Virtual-Host")
         {
-            if (!extension.All(char.IsLetterOrDigit))
-            {
-                throw new Exception("扩展名错误");
-            }
-
-            string newFilename = $"{Guid.NewGuid():N}-{DateTimeOffset.Now.ToUnixTimeMilliseconds()}.{extension}";
-            var request = new PutObjectRequest
-            {
-                BucketName = _bucket,
-                Key = newFilename,
-                FilePath = _prefix,
-                InputStream = fileStream,
-                CannedACL = S3CannedACL.PublicRead,
-            };
-
-            var resp = await client.PutObjectAsync(request);
-
-            var urlBulder = new UriBuilder(_endpoint);
-            if (_urlStyle == "Virtual-Host")
-            {
-                urlBulder.Host = $"{_bucket}.{urlBulder.Host}";
-                urlBulder.Path = $"{_prefix}/{newFilename}";
-            }
-            else
-            {
-                urlBulder.Path = $"{_bucket}/{_prefix}/{newFilename}";
-            }
-
-            return new StorageFileInfo
-            {
-                Name = newFilename,
-                Path = urlBulder.ToString()
-            };
+            builder.Host = bucket + "." + builder.Host;
+            builder.Path = basePath + "/" + key;
         }
-
-
-        public async Task<bool> RemoveFile(string filename)
-        {
-            var request = new DeleteObjectRequest
-            {
-                BucketName = _bucket,
-                Key = filename
-            };
-
-            await client.DeleteObjectAsync(request);
-
-            return true;
-        }
+        else builder.Path = basePath + "/" + bucket + "/" + key;
+        builder.Query = "";
+        builder.Fragment = "";
+        return builder.Uri.AbsoluteUri;
     }
 }

@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using System.ComponentModel.DataAnnotations;
 
 namespace AuthCenter.Models
@@ -13,7 +13,7 @@ namespace AuthCenter.Models
     }
 
     [Index(nameof(Name), IsUnique = true)]
-    public class Provider : BaseModel
+    public class Provider : BaseModel, IValidatableObject
     {
         [Required]
         public required string Name { get; set; }
@@ -70,5 +70,13 @@ namespace AuthCenter.Models
         public string? RegionId { get; set; }
         public string? SceneId { get; set; }
         public string? Domain { get; set; }
+
+        public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+        {
+            if (Type == "Captcha" && SubType == "Default" && Port is < 1 or > 10)
+                yield return new ValidationResult("图形验证码长度应为 1 到 10", [nameof(Port)]);
+            if (Type == "Email" && SubType == "SMTP" && Port is null or < 1 or > 65535)
+                yield return new ValidationResult("邮件端口应为 1 到 65535", [nameof(Port)]);
+        }
     }
 }

@@ -1,273 +1,221 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
+using AuthCenter.Models;
 using AuthCenter.Utils;
 using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
 using AuthCenter.ViewModels.Response;
-using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
-using NuGet.Protocol;
+using StackExchange.Redis;
 using System.Text.Json;
-using System.Threading.Tasks;
 using System.Web;
 
-namespace AuthCenter.Controllers
+namespace AuthCenter.Controllers;
+
+[Route("[controller]")]
+public class CasController(AuthCenterDbContext authCenterDbContext, IDistributedCache cache,
+    IConfiguration configuration, IDatabase database) : Controller
 {
-    [Route("[controller]")]
-    public class CasController(AuthCenterDbContext authCenterDbContext, IDistributedCache cache, IConfiguration configuration) : Controller
+    private readonly IDistributedCache _cache = cache;
+    private readonly AuthCenterDbContext _authCenterDbContext = authCenterDbContext;
+    private readonly IConfiguration _configuration = configuration;
+    private string RequestUrl => ControllerUtils.GetFrontUrl(_configuration, Request);
+    private string ResponseFormat => Request.Query["format"] == "json" ? "json" : "xml";
+
+    [HttpGet("{groupName}/{clientId}/validate", Name = "CAS validate")]
+    public async Task<string> CasValidate(string groupName, string clientId)
     {
-        private readonly IDistributedCache _cache = cache;
-        private readonly AuthCenterDbContext _authCenterDbContext = authCenterDbContext;
-        private readonly IConfiguration _configuration = configuration;
+        var ticketId = Request.Query["ticket"].ToString();
+        var service = Request.Query["service"].ToString();
+        var ticket = await ConsumeTicketAsync(ticketId, false);
+        if (ticket is null || !CasTicketRules.ValidateBinding(ticket, ticketId, clientId, groupName, service)
+            || await GetApplicationAsync(clientId, service) is null || await GetTicketUserAsync(ticket) is null)
+            return "no\n";
+        return $"yes\n{ticket.CasToken.AuthenticationSuccess!.User}\n";
+    }
 
-        private string RequestUrl => ControllerUtils.GetFrontUrl(_configuration, Request);
+    [HttpGet("{groupName}/{clientId}/serviceValidate", Name = "CAS Service validate")]
+    [HttpGet("{groupName}/{clientId}/proxyValidate", Name = "CAS Proxy validate")]
+    [HttpGet("{groupName}/{clientId}/p3/serviceValidate", Name = "CAS P3 Service validate")]
+    [HttpGet("{groupName}/{clientId}/p3/proxyValidate", Name = "CAS P3 Proxy validate")]
+    public async Task<IActionResult> CasServiceValidate(string groupName, string clientId)
+    {
+        var ticketId = Request.Query["ticket"].ToString();
+        var service = Request.Query["service"].ToString();
+        var allowProxy = Request.Path.Value?.EndsWith("/proxyValidate", StringComparison.OrdinalIgnoreCase) == true;
+        var ticket = await ConsumeTicketAsync(ticketId, allowProxy);
+        if (ticket is null)
+            return Failure("INVALID_TICKET", "Ticket not recognized");
+        if (!CasTicketRules.ValidateBinding(ticket, ticketId, clientId, groupName, service))
+            return Failure("INVALID_SERVICE", "Ticket is not valid for this client, group or service");
 
-        [HttpGet("{groupName}/{clientId}/validate", Name = "CAS validate")]
-        public string CasValidate(string groupName, string clientId)
+        var application = await GetApplicationAsync(clientId, service);
+        if (application is null || await GetTicketUserAsync(ticket) is null)
+            return Failure("INVALID_TICKET", "Ticket authorization is no longer valid");
+
+        // The IOU must only be returned when the callback actually succeeded.
+        ticket.CasToken.AuthenticationSuccess!.ProxyGrantingTicket = null;
+        var callback = Request.Query["pgtUrl"].ToString();
+        if (!string.IsNullOrEmpty(callback))
         {
-            var ticket = Request.Query["ticket"];
-            var service = Request.Query["service"];
+            if (!Uri.TryCreate(callback, UriKind.Absolute, out var callbackUri)
+                || callbackUri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(callbackUri.UserInfo)
+                || !string.IsNullOrEmpty(callbackUri.Fragment))
+                return Failure("INVALID_PROXY_CALLBACK", "Callback must be an HTTPS URI");
 
-            if (String.IsNullOrEmpty(ticket) || String.IsNullOrEmpty(service))
+            var pgt = $"PGT-{Guid.NewGuid():N}";
+            var iou = $"PGTIOU-{Guid.NewGuid():N}";
+            var storedGrant = CasTicketRules.CreateProxyGrantingTicket(ticket, pgt, callback);
+            var pgtKey = $"Login:CAS:PGT:{pgt}";
+            var callbackBuilder = new UriBuilder(callbackUri);
+            var query = HttpUtility.ParseQueryString(callbackBuilder.Query);
+            query["pgtId"] = pgt;
+            query["pgtIou"] = iou;
+            callbackBuilder.Query = query.ToString();
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+            try
             {
-                return "no\n";
-            }
-
-            var storeValJson = _cache.GetString($"Login:CAS:ST:{ticket!}");
-            if (String.IsNullOrEmpty(storeValJson)) { return "no\n"; }
-
-            _cache.Remove($"Login:CAS:ST:{ticket!}");
-
-            var storeVal = JsonSerializer.Deserialize<CasSTStore>(storeValJson);
-
-            if (storeVal == null) { return "no\n"; }
-
-            if (storeVal.Service != service)
-            {
-                return "no\n";
-            }
-
-            return $"yes\n{storeVal.CasToken.AuthenticationSuccess?.User}\n";
-        }
-
-        [HttpGet("{groupName}/{clientId}/serviceValidate", Name = "CAS Service validate")]
-        [HttpGet("{groupName}/{clientId}/proxyValidate", Name = "CAS Proxy validate")]
-        [HttpGet("{groupName}/{clientId}/p3/serviceValidate", Name = "CAS P3 Service validate")]
-        [HttpGet("{groupName}/{clientId}/p3/proxyValidate", Name = "CAS P3 Proxy validate")]
-        public async Task<IActionResult> CasServiceValidate(string groupName, string clientId)
-        {
-            var ticket = Request.Query["ticket"];
-            var format = Request.Query["format"];
-            if (String.IsNullOrEmpty(format))
-            {
-                format = "xml";
-            }
-
-            if (!ticket.ToString().StartsWith("ST"))
-            {
-                return CasResult.GetFailResponse("INVALID_TICKET", "Ticket not recognized", format!);
-            }
-
-            var service = Request.Query["service"];
-            var pgtUrl = Request.Query["pgtUrl"];
-
-            var storeValJson = await _cache.GetStringAsync($"Login:CAS:ST:{ticket}");
-            if (String.IsNullOrEmpty(storeValJson))
-            {
-                return CasResult.GetFailResponse("INVALID_TICKET", "Ticket not recognized", format!);
-            }
-
-            _cache.Remove($"Login:CAS:ST:{ticket}");
-
-            var storeVal = JsonSerializer.Deserialize<CasSTStore>(storeValJson);
-
-            if (storeVal == null) { return CasResult.GetFailResponse("INVALID_TICKET", "Ticket not recognized", format!); }
-
-            if (storeVal.Service != service)
-            {
-                return CasResult.GetFailResponse("INVALID_SERVICE", "Service does not match", format!);
-            }
-
-            var application = _authCenterDbContext.Application.Where(app => app.ClientId == clientId)
-                .Include(app => app.Cert).FirstOrDefault();
-            if (application is null)
-            {
-                return Json(JSONResult.ResponseError("Application not found"));
-            }
-
-            if (!String.IsNullOrEmpty(pgtUrl))
-            {
-                var pgt = $"PGT-{Guid.NewGuid()}";
-
-                var pgtStoreVal = new CasSTStore(pgt, service.ToString(), storeVal.CasToken);
-                _cache.SetString($"Login:CAS:PGT:{pgt}", pgt.ToJson(), new DistributedCacheEntryOptions
+                using var response = await client.GetAsync(callbackBuilder.Uri, HttpContext.RequestAborted);
+                if (!response.IsSuccessStatusCode)
                 {
-                    AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(application.AccessExpiredSecond)
-                });
-
-                var pgtiou = storeVal.CasToken.AuthenticationSuccess!.ProxyGrantingTicket;
-                var pgtUrlParsed = new UriBuilder(pgtUrl!);
-
-                if (pgtUrlParsed.Scheme != "https")
-                {
-                    return CasResult.GetFailResponse("INVALID_PROXY_CALLBACK", "Callback not https", format!);
-                }
-
-                var query = HttpUtility.ParseQueryString(pgtUrlParsed.Query);
-                query.Add("pgt", pgt);
-                query.Add("pgtIou", pgtiou);
-
-                pgtUrlParsed.Query = query.ToString();
-
-                using var httpClient = new HttpClient();
-
-                var request = new HttpRequestMessage(HttpMethod.Get, pgtUrlParsed.ToString());
-
-                try
-                {
-                    var response = await httpClient.SendAsync(request);
-                    if (!response.IsSuccessStatusCode)
-                    {
-                        return CasResult.GetFailResponse("INVALID_PROXY_CALLBACK", "Fail to send", format!);
-                    }
-                }
-                catch (Exception e)
-                {
-                    return CasResult.GetFailResponse("INVALID_PROXY_CALLBACK", e.Message, format!);
+                    return Failure("INVALID_PROXY_CALLBACK", "Proxy callback failed");
                 }
             }
-
-            return CasResult.GetResponse(storeVal.CasToken, format!);
-        }
-
-        [HttpGet("{groupName}/{clientId}/proxy", Name = "CAS proxy")]
-        public async Task<IActionResult> CasProxy(string groupName, string clientId)
-        {
-            var pgt = Request.Query["pgt"];
-            var format = Request.Query["format"];
-            var targetService = Request.Query["targetService"];
-            
-            if (String.IsNullOrEmpty(pgt) || String.IsNullOrEmpty(targetService))
+            catch (HttpRequestException)
             {
-                CasResult.GetFailResponse("INVALID_REQUEST", "PGT and target must exist", format);
+                return Failure("INVALID_PROXY_CALLBACK", "Proxy callback failed");
             }
-
-            var pgtTokenJson = await _cache.GetStringAsync($"Login:CAS:PGT:{pgt}");
-            if (String.IsNullOrEmpty(pgtTokenJson))
+            catch (OperationCanceledException)
             {
-                return CasResult.GetFailResponse("INVALID_TICKET", "Ticket not recognized", format);
+                return Failure("INVALID_PROXY_CALLBACK", "Proxy callback failed");
             }
-
-            _cache.Remove($"Login:CAS:PGT:{pgt}");
-
-            var storeVal = JsonSerializer.Deserialize<CasSTStore>(pgtTokenJson);
-            if (storeVal is null)
-            {
-                return CasResult.GetFailResponse("INVALID_TICKET", "Ticket not recognized", format);
-            }
-
-            if (storeVal.CasToken.AuthenticationSuccess is null)
-            {
-                return CasResult.GetFailResponse("INVALID_TICKET", "Ticket not recognized", format);
-            }
-
-            var application = _authCenterDbContext.Application.Where(app => app.ClientId == clientId)
-                .Include(app => app.Cert).FirstOrDefault();
-            if (application is null)
-            {
-                return Json(JSONResult.ResponseError("Application not found"));
-            }
-
-            if (storeVal.CasToken.AuthenticationSuccess.Proxies is null) storeVal.CasToken.AuthenticationSuccess.Proxies = [];
-            storeVal.CasToken.AuthenticationSuccess.Proxies.Add(targetService!);
-
-            var newTicket = $"PT-{Guid.NewGuid().ToString()}";
-            var newStoreVal = new CasSTStore(newTicket, targetService!, storeVal.CasToken);
-            var newStoreValJson = JsonSerializer.Serialize(newStoreVal);
-            await _cache.SetStringAsync(newTicket, newStoreValJson, new DistributedCacheEntryOptions
+            // Do not activate the grant until the callback has acknowledged it. A failed or pending
+            // callback must not be able to exchange the disclosed PGT for usable proxy tickets.
+            await _cache.SetStringAsync(pgtKey, JsonSerializer.Serialize(storedGrant), new DistributedCacheEntryOptions
             {
                 AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(application.AccessExpiredSecond)
             });
-
-            var sResp = new ServiceResponse
-            {
-                ProxySuccess = new ServiceResponse.CasProxySuccess
-                {
-                    ProxyTicket = newTicket,
-                }
-            };
-
-            return CasResult.GetResponse(sResp, format);
+            ticket.CasToken.AuthenticationSuccess.ProxyGrantingTicket = iou;
         }
+        return CasResult.GetResponse(ticket.CasToken, ResponseFormat);
+    }
 
-        [HttpPost("{groupName}/{clientId}/samlValidate", Name = "CAS saml validate")]
-        public async Task<IActionResult> SamlValidate(string groupName, string clientId, string TARGET)
+    [HttpGet("{groupName}/{clientId}/proxy", Name = "CAS proxy")]
+    public async Task<IActionResult> CasProxy(string groupName, string clientId)
+    {
+        var pgt = Request.Query["pgt"].ToString();
+        var targetService = Request.Query["targetService"].ToString();
+        if (string.IsNullOrEmpty(pgt) || !pgt.StartsWith("PGT-", StringComparison.Ordinal)
+            || string.IsNullOrEmpty(targetService))
+            return ProxyFailure("INVALID_REQUEST", "PGT and targetService are required");
+
+        var json = await _cache.GetStringAsync($"Login:CAS:PGT:{pgt}");
+        CasProxyGrantingTicket? grant;
+        try
         {
-            var rawRequest = Request.BodyReader.ToString();
-            if (rawRequest is null)
-            {
-                return Json(JSONResult.ResponseError("Request should not be null"));
-            }
-
-            var envelopReq = CasSamlValidateRequest.FromXml(rawRequest);
-            var ticket = envelopReq?.Body.CasSamlRequest.AssertionArtiface;
-            if (String.IsNullOrEmpty(ticket))
-            {
-                return Json(JSONResult.ResponseError("Request error, AssertionArtifact not found or deseralizeError"));
-            }
-
-            var storedTokenJson = _cache.GetString($"Login:CAS:ST:{ticket}");
-            if (String.IsNullOrEmpty(storedTokenJson))
-            {
-                return Json(JSONResult.ResponseError("Ticket not recognized"));
-            }
-
-            var storedToken = JsonSerializer.Deserialize<CasSTStore>(storedTokenJson);
-            var userId = storedToken?.CasToken.AuthenticationSuccess?.User;
-            if (String.IsNullOrEmpty(userId)) {
-                return Json(JSONResult.ResponseError("The CAS token for ticket is not found"));
-            }
-
-            var user = await _authCenterDbContext.User
-                .Where(u => u.Id == userId).Include(u => u.Group).FirstOrDefaultAsync();
-            if (user == null) {
-                return Json(JSONResult.ResponseError("User not found"));
-            }
-
-            var group = _authCenterDbContext.Group.Where(g => g.Name == groupName).Include(g => g.DefaultApplication).AsNoTracking().First();
-            if (group == null)
-            {
-                return Json(JSONResult.ResponseError("Group not found"));
-            }
-
-            if (group.TopId == 0 ? user?.GroupId != group.Id : user?.Group?.TopId != group.Id)
-            {
-                return Json(JSONResult.ResponseError("Group should be top group"));
-            }
-
-            var curApplication = _authCenterDbContext.Application.Where(app => app.ClientId == clientId)
-                .Include(app => app.Cert).FirstOrDefault();
-            if (curApplication is null)
-            {
-                return Json(JSONResult.ResponseError("Application not found"));
-            }
-
-            var respId = Guid.NewGuid().ToString("N");
-
-            var samlResp = SamlUtil.GetRawSAMLResponse(user, curApplication, RequestUrl, RequestUrl, 
-                TARGET, envelopReq?.Body.CasSamlRequest.AssertionArtiface ?? "", respId, 
-                false, envelopReq?.Body.CasSamlRequest.RequestID);
-
-            var casEnvlopeResponse = new CasEnvlopeResponse
-            {
-                Body = new CasEnvlopeResponse.CasSamlInnerResponse
-                {
-                    Response = samlResp.DocumentElement!
-                }
-            };
-
-            return CasResult.GetResponse(casEnvlopeResponse, "xml");
+            grant = string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<CasProxyGrantingTicket>(json);
         }
+        catch (JsonException)
+        {
+            return ProxyFailure("INVALID_TICKET", "Ticket not recognized");
+        }
+        if (grant?.CasToken?.AuthenticationSuccess is null || grant.Ticket != pgt
+            || grant.ClientId != clientId || grant.GroupName != groupName
+            || string.IsNullOrEmpty(grant.ProxyCallback) || string.IsNullOrEmpty(grant.SecurityStamp))
+            return ProxyFailure("INVALID_TICKET", "Ticket not recognized");
+
+        // This endpoint's client namespace only issues PTs for that client's registered services.
+        var application = await GetApplicationAsync(clientId, targetService);
+        var source = new CasServiceTicket(grant.Ticket, grant.ClientId, grant.GroupName, grant.Service,
+            grant.SecurityStamp, grant.CasToken);
+        if (application is null || await GetTicketUserAsync(source) is null)
+            return ProxyFailure("UNAUTHORIZED_SERVICE", "Proxy grant or target service is not authorized");
+
+        // PGT is a reusable grant until its expiry; ST and PT, unlike PGT, are single-use tickets.
+        var ticket = $"PT-{Guid.NewGuid():N}";
+        var proxyTicket = CasTicketRules.CreateProxyTicket(grant, ticket, targetService);
+        await _cache.SetStringAsync($"Login:CAS:PT:{ticket}", JsonSerializer.Serialize(proxyTicket), new DistributedCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(application.AccessExpiredSecond)
+        });
+        return CasResult.GetResponse(new ServiceResponse
+        {
+            ProxySuccess = new ServiceResponse.CasProxySuccess { ProxyTicket = ticket }
+        }, ResponseFormat);
+    }
+
+    private async Task<CasServiceTicket?> ConsumeTicketAsync(string ticketId, bool allowProxy)
+    {
+        var key = CasTicketRules.GetValidationKey(ticketId, allowProxy);
+        if (key is null) return null;
+        var json = await AtomicCache.ConsumeStringAsync(database, key);
+        if (string.IsNullOrEmpty(json)) return null;
+        try
+        {
+            return ticketId.StartsWith("PT-", StringComparison.Ordinal)
+                ? JsonSerializer.Deserialize<CasProxyTicket>(json)?.AsServiceTicket()
+                : JsonSerializer.Deserialize<CasServiceTicket>(json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<Application?> GetApplicationAsync(string clientId, string service)
+    {
+        if (string.IsNullOrEmpty(service)) return null;
+        var application = await _authCenterDbContext.Application.Include(a => a.Cert)
+            .AsNoTracking().FirstOrDefaultAsync(a => a.ClientId == clientId);
+        return application is not null && application.AccessExpiredSecond > 0
+            && application.RedirectUrls?.Contains(service, StringComparer.Ordinal) == true ? application : null;
+    }
+
+    private async Task<User?> GetTicketUserAsync(CasServiceTicket ticket)
+    {
+        var subject = ticket.CasToken.AuthenticationSuccess?.User;
+        if (string.IsNullOrEmpty(subject) || string.IsNullOrEmpty(ticket.SecurityStamp)) return null;
+        var user = await _authCenterDbContext.User.Include(u => u.Group).AsNoTracking()
+            .FirstOrDefaultAsync(u => u.Id == subject);
+        return user is not null && !user.IsForbidden && user.SecurityStamp == ticket.SecurityStamp ? user : null;
+    }
+
+    private ContentResult Failure(string code, string message) => CasResult.GetFailResponse(code, message, ResponseFormat);
+
+    private ContentResult ProxyFailure(string code, string message) => CasResult.GetResponse(new ServiceResponse
+    {
+        ProxyFailure = new ServiceResponse.CasAuthenticationFailure { Code = code, Message = message }
+    }, ResponseFormat);
+
+    [HttpPost("{groupName}/{clientId}/samlValidate", Name = "CAS saml validate")]
+    public async Task<IActionResult> SamlValidate(string groupName, string clientId, [FromQuery(Name = "TARGET")] string? target)
+    {
+        CasSamlValidateRequest? envelope;
+        try
+        {
+            using var reader = new StreamReader(Request.Body);
+            envelope = CasSamlValidateRequest.FromXml(await reader.ReadToEndAsync(HttpContext.RequestAborted));
+        }
+        catch (InvalidOperationException)
+        {
+            return Failure("INVALID_REQUEST", "Invalid CAS SAML request");
+        }
+        var ticketId = envelope?.Body?.CasSamlRequest?.AssertionArtiface ?? string.Empty;
+        var ticket = await ConsumeTicketAsync(ticketId, false);
+        if (ticket is null || !CasTicketRules.ValidateBinding(ticket, ticketId, clientId, groupName, target ?? string.Empty))
+            return Failure("INVALID_TICKET", "Ticket not recognized for this target");
+        var user = await GetTicketUserAsync(ticket);
+        var application = await GetApplicationAsync(clientId, target ?? string.Empty);
+        if (user is null || application?.Cert is null)
+            return Failure("INVALID_TICKET", "Ticket authorization is no longer valid");
+
+        var samlResponse = SamlUtil.GetRawSAMLResponse(user, application, RequestUrl, RequestUrl,
+            target!, ticketId, Guid.NewGuid().ToString("N"), false, envelope!.Body.CasSamlRequest.RequestID);
+        return CasResult.GetResponse(new CasEnvlopeResponse
+        {
+            Body = new CasEnvlopeResponse.CasSamlInnerResponse { Response = samlResponse.DocumentElement! }
+        }, "xml");
     }
 }

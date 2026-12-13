@@ -1,5 +1,6 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
 using AuthCenter.Models;
+using AuthCenter.Services;
 using AuthCenter.ViewModels;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -20,13 +21,13 @@ namespace AuthCenter.Controllers
         [Authorize(Roles = "admin,user")]
         public JSONResult GetGroupTree(int? topGroupId, string? returnType = "tree")
         {
-            var query = _authCenterDbContext.Group.AsQueryable();
+            var query = _authCenterDbContext.Group.AsNoTracking();
             if (topGroupId != null)
             {
                 query = query.Where(group => group.Id == topGroupId || group.TopId == topGroupId);
             }
 
-            var groupList = query.ToList();
+            var groupList = query.OrderBy(g => g.Id).ToList();
 
             if (returnType != "tree")
             {
@@ -49,11 +50,6 @@ namespace AuthCenter.Controllers
                 }
 
                 groupMap[(int)group.ParentId].Add(group);
-            }
-
-            if (topGroups.Count == 0)
-            {
-                return JSONResult.ResponseError("群组不存在");
             }
 
             foreach (var group in groupList)
@@ -82,8 +78,8 @@ namespace AuthCenter.Controllers
             var parentGroups = _authCenterDbContext.Group
                 .Where(group => group.ParentId == 0)
                 .OrderBy(group => group.Id)
-                .Skip((page - 1) * parentCount).
-                Take(pageSize)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
                 .ToList();
             var parentIds = parentGroups.Select(g => g.Id).ToList();
             var subGroups = _authCenterDbContext.Group.Where(group => parentIds.Contains(group.TopId ?? 0)).ToList();
@@ -173,11 +169,14 @@ namespace AuthCenter.Controllers
         [AllowAnonymous]
         public JSONResult GetGroupWithApplication(string groupName, string? clientId, int? applicationId)
         {
+            Application? application = null;
             if (clientId != null)
             {
-                var splitedClient = clientId.Split("-", 2);
-                groupName = splitedClient.Length == 2 ? splitedClient[1] : groupName;
-                clientId = splitedClient[0];
+                var resolved = LoginApplicationRoute.Resolve(_authCenterDbContext.Application.AsNoTracking(),
+                    _authCenterDbContext.Group.AsNoTracking(), clientId);
+                if (resolved.App is null) return JSONResult.ResponseError("应用不存在");
+                groupName = resolved.GroupName ?? groupName;
+                application = resolved.App;
             }
 
             var group = _authCenterDbContext.Group.Where(g => g.Name == groupName).AsNoTracking().FirstOrDefault();
@@ -186,19 +185,8 @@ namespace AuthCenter.Controllers
                 return JSONResult.ResponseError("群组不存在");
             }
 
-            Application? application;
-            if (clientId != null)
-            {
-                application = _authCenterDbContext.Application.Where(app => app.ClientId == clientId).AsNoTracking().FirstOrDefault();
-            }
-            else if (applicationId != null)
-            {
-                application = _authCenterDbContext.Application.Where(app => app.Id == applicationId).AsNoTracking().FirstOrDefault();
-            }
-            else
-            {
-                application = _authCenterDbContext.Application.Where(app => app.Id == group.DefaultApplicationId).AsNoTracking().FirstOrDefault();
-            }
+            application ??= _authCenterDbContext.Application.AsNoTracking()
+                .FirstOrDefault(app => app.Id == (applicationId ?? group.DefaultApplicationId));
 
             group.DefaultApplication = application?.GetMaskedApplication();
             if (group.DefaultApplication == null)

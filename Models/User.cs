@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Xml.Serialization;
@@ -56,7 +56,15 @@ namespace AuthCenter.Models
         /// 密码
         /// </summary>
         [XmlIgnore]
+        [System.Text.Json.Serialization.JsonIgnore]
+        [Newtonsoft.Json.JsonIgnore]
         public string? Password { get; set; }
+
+        /// <summary>账号凭证世代。安全状态变化时旋转；绝不由客户端绑定或对外序列化。</summary>
+        [XmlIgnore]
+        [System.Text.Json.Serialization.JsonIgnore]
+        [Newtonsoft.Json.JsonIgnore]
+        public string SecurityStamp { get; set; } = Guid.NewGuid().ToString("N");
         /// <summary>
         /// 偏好MFA类型
         /// </summary>
@@ -66,6 +74,8 @@ namespace AuthCenter.Models
         /// Totp 密钥
         /// </summary>
         [XmlIgnore]
+        [System.Text.Json.Serialization.JsonIgnore]
+        [Newtonsoft.Json.JsonIgnore]
         public string TotpSecret { get; set; } = "";
         /// <summary>
         /// 是否启用邮件MFA
@@ -86,6 +96,8 @@ namespace AuthCenter.Models
         /// 救援代码
         /// </summary>
         [XmlIgnore]
+        [System.Text.Json.Serialization.JsonIgnore]
+        [Newtonsoft.Json.JsonIgnore]
         public string RecoveryCode { get; set; } = "";
         /// <summary>
         /// 登陆错误冻结时间

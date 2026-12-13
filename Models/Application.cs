@@ -1,8 +1,9 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Data;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace AuthCenter.Models
@@ -54,14 +55,44 @@ namespace AuthCenter.Models
         public bool? Visible { get; set; } = true;
     }
 
-    public class LoginFormSetting
+    public class LoginFormSetting : IValidatableObject
     {
+        // Stored inside the existing login_form_setting JSON document. Legacy applications omit this field.
+        public string? AppearanceJson { get; set; }
         public LoginFormSettingItem? LoginPanel { get; set; } = default!;
         public LoginFormSettingItem? LoginBackground { get; set; } = default!;
         public LoginFormSettingItem? FormLogo { get; set; } = default!;
         public LoginFormSettingItem? Input { get; set; } = default!;
         public LoginFormSettingItem? LoginButton { get; set; } = default!;
         public LoginFormSettingItem? ThirdPartLogin { get; set; } = default!;
+
+        public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+        {
+            if (string.IsNullOrEmpty(AppearanceJson)) yield break;
+            if (AppearanceJson.Length > 65_536 || !IsValidAppearance(AppearanceJson))
+                yield return new ValidationResult("登录页外观配置必须是有效的 v1 JSON 对象，且不能超过 65536 个字符", [nameof(AppearanceJson)]);
+        }
+
+        private static bool IsValidAppearance(string value)
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(value, new JsonDocumentOptions { MaxDepth = 12 });
+                var root = document.RootElement;
+                return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("version", out var version)
+                    && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out var number) && number == 1
+                    && HasSafeKeys(root);
+            }
+            catch (JsonException) { return false; }
+        }
+
+        private static bool HasSafeKeys(JsonElement element) => element.ValueKind switch
+        {
+            JsonValueKind.Object => element.EnumerateObject().All(property =>
+                property.Name is not ("__proto__" or "constructor" or "prototype") && HasSafeKeys(property.Value)),
+            JsonValueKind.Array => element.EnumerateArray().All(HasSafeKeys),
+            _ => true
+        };
     }
 
     [Index(nameof(ClientId), IsUnique = true)]

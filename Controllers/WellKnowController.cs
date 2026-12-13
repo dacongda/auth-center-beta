@@ -1,10 +1,7 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
 using AuthCenter.Utils;
 using AuthCenter.ViewModels.Response;
-using DocumentFormat.OpenXml.InkML;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.IdentityModel.Tokens;
-using System.Security.Cryptography.X509Certificates;
 
 namespace AuthCenter.Controllers
 {
@@ -28,13 +25,13 @@ namespace AuthCenter.Controllers
                 userinfo_endpoint = RequestUrl + "/api/user/userinfo",
                 jwks_uri = RequestUrl + "/.well-known/jwks",
                 introspection_endpoint = RequestUrl + "/api/oauth/introspect",
-                end_session_endpoint = RequestUrl + "/api/auth/logout",
-                scopes_supported = ["phone", "email", "profile"],
+                // RP-initiated logout is not implemented; do not advertise the management logout action.
+                scopes_supported = ["openid", "phone", "email", "profile"],
                 response_types_supported = ["code", "code id_token", "id_token", "id_token token", "code id_token token"],
                 response_modes_supported = ["query", "fragment", "form_post"],
-                grant_types_supported = ["authorization_code", "implicit", "refresh_token"],
+                grant_types_supported = ["authorization_code", "implicit"],
                 subject_types_supported = ["public"],
-                id_token_signing_alg_values_supported = ["RS256", "RS512", "ES256", "ES384", "ES512"],
+                id_token_signing_alg_values_supported = ["RS256", "RS384", "RS512", "ES256", "ES384", "ES512"],
                 claims_supported = ["sub", "iss", "jti", "nbf", "aud", "iat", "exp", "name", "profile", "email", "email_verified", "phone", "phone_verified"],
                 request_object_signing_alg_values_supported = ["HS256", "HS384", "HS512"],
                 request_parameter_supported = true,
@@ -46,18 +43,12 @@ namespace AuthCenter.Controllers
         public IActionResult Jwks()
         {
             var certs = _authCenterDbContext.Cert.Where(cert => cert.Type == "jwk");
-            var jsonWebKeys = new List<JsonWebKey>();
+            var jsonWebKeys = new List<Dictionary<string, string>>();
 
             foreach (var cert in certs)
             {
-                if (cert.CryptoAlgorithm == "RS")
-                {
-                    jsonWebKeys.Add(JsonWebKeyConverter.ConvertFromX509SecurityKey(new X509SecurityKey(cert.ToX509Certificate2()), true));
-                }
-                else if (cert.CryptoAlgorithm == "ES")
-                {
-                    jsonWebKeys.Add(JsonWebKeyConverter.ConvertFromECDsaSecurityKey(new ECDsaSecurityKey(cert.ToX509Certificate2().GetECDsaPrivateKey())));
-                }
+                if (cert.CryptoAlgorithm is "RS" or "ES")
+                    jsonWebKeys.Add(ProtocolKeys.CreatePublicJwk(cert));
             }
 
             return Json(new

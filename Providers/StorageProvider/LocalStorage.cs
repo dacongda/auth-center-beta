@@ -1,50 +1,38 @@
-﻿
-namespace AuthCenter.Providers.StorageProvider
+namespace AuthCenter.Providers.StorageProvider;
+
+public class LocalStorage(string prefix, string baseDir) : IStorageProvider
 {
-    public class LocalStorage(string prefix, string baseDir) : IStorageProvider
+    private readonly string _prefix = StoragePaths.NormalizePrefix(prefix);
+    private readonly string _baseDir = Path.GetFullPath(baseDir);
+
+    public async Task<StorageFileInfo> AddFile(Stream fileStream, string filename, string extension)
     {
-        private readonly string _prefix = prefix;
-        private readonly string _baseDir = baseDir;
+        var newFilename = StoragePaths.NewFilename(extension);
+        var key = StoragePaths.ObjectKey(_prefix, newFilename);
+        var storagePath = ResolvePath(newFilename);
+        Directory.CreateDirectory(Path.GetDirectoryName(storagePath)!);
+        await using (var fs = new FileStream(storagePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            await fileStream.CopyToAsync(fs);
+        return new StorageFileInfo { Name = newFilename, Path = "/api/static/" + key };
+    }
 
-        public async Task<StorageFileInfo> AddFile(Stream fileStream, string filename, string extension)
-        {
-            if (!extension.All(char.IsLetterOrDigit))
-            {
-                throw new Exception("扩展名错误");
-            }
+    public Task<bool> RemoveFile(string filename)
+    {
+        string path;
+        try { path = ResolvePath(filename); }
+        catch (ArgumentException) { return Task.FromResult(false); }
+        if (!File.Exists(path)) return Task.FromResult(false);
+        File.Delete(path);
+        return Task.FromResult(true);
+    }
 
-            string newFilename = $"{Guid.NewGuid():N}-{DateTimeOffset.Now.ToUnixTimeMilliseconds()}.{extension}";
-            string storagePath = Path.Combine(Path.Combine(_baseDir, _prefix), newFilename);
-
-            if (!Directory.Exists(_prefix))
-            {
-                Directory.CreateDirectory(_prefix);
-            }
-
-            using (var fs = File.Create(storagePath))
-            {
-                await fileStream.CopyToAsync(fs);
-                fs.Flush();
-            }
-
-            return new StorageFileInfo { Name = filename, Path = Path.Combine("/api/static", _prefix, newFilename).Replace("\\", "/") };
-        }
-
-        public Task<bool> RemoveFile(string filename)
-        {
-            if (!filename.All(c => char.IsLetterOrDigit(c) || c == '-'))
-            {
-                return Task.FromResult(false);
-            }
-            string storagePath = Path.Join(_prefix, filename);
-
-            if (!File.Exists(storagePath))
-            {
-                return Task.FromResult(false);
-            }
-
-            File.Delete(storagePath);
-            return Task.FromResult(true);
-        }
+    private string ResolvePath(string filename)
+    {
+        var key = StoragePaths.ObjectKey(_prefix, filename);
+        var fullPath = Path.GetFullPath(Path.Combine(_baseDir, key.Replace('/', Path.DirectorySeparatorChar)));
+        var root = Path.TrimEndingDirectorySeparator(_baseDir) + Path.DirectorySeparatorChar;
+        if (!fullPath.StartsWith(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            throw new ArgumentException("文件路径超出存储根目录", nameof(filename));
+        return fullPath;
     }
 }
