@@ -116,6 +116,10 @@ export const CONFIG_GROUPS: ConfigGroupDescriptor[] = [
       },
       { kind: 'switch', labelKey: 'loginConfig.fields.asideVisible', path: 'layout.asideVisible' },
       {
+        kind: 'number', labelKey: 'loginConfig.fields.asideGutter', path: 'layout.asideGutter',
+        min: 0, max: 400, step: 8, unit: 'px',
+      },
+      {
         hintKey: 'loginConfig.hints.asideWidth',
         kind: 'number',
         labelKey: 'loginConfig.fields.asideWidth',

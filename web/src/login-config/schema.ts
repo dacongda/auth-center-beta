@@ -67,6 +67,7 @@ export const loginConfigSchema = z.object({
     tabsVisible: z.boolean(),
   }),
   layout: z.object({
+    asideGutter: z.number().min(0).max(400).default(112),
     asideVisible: z.boolean(),
     asideWidth: z.number().min(0).max(2000),
     breakpoint: z.number().min(320).max(2400),

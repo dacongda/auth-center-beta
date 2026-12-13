@@ -33,6 +33,7 @@ export function loginConfigToCssVars(config: LoginConfig): Record<string, string
     '--login-input-radius': `${form.inputRadius}px`,
     '--login-logo-height': `${brand.logoHeight}px`,
     '--login-panel-gutter': `${layout.panelGutter}px`,
+    '--login-aside-gutter': `${layout.asideGutter}px`,
     '--login-panel-logo-height': `${brand.panelLogoHeight}px`,
     '--login-panel-max-width': `${layout.panelMaxWidth}px`,
     '--login-panel-padding': `${layout.panelPadding}px`,

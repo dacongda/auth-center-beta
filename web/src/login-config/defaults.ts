@@ -48,6 +48,7 @@ export const defaultLoginConfig: LoginConfig = {
     tabsVisible: true,
   },
   layout: {
+    asideGutter: 112,
     asideVisible: true,
     asideWidth: 0,
     breakpoint: 900,

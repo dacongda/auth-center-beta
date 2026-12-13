@@ -35,6 +35,7 @@ export interface LoginLayoutConfig {
   panelShadow: ShadowSize;
   /** 面板列到视口外侧边缘的留白（px）；0 表示贴边 */
   panelGutter: number;
+  asideGutter: number;
   /** 品牌展示区与登录面板之间的分隔样式 */
   divider: PanelDivider;
   /** 宽屏是否显示左侧品牌区 */

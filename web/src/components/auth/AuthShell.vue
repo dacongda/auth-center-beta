@@ -372,20 +372,8 @@ const widgetsClass = computed(() => `auth-shell__widgets--${props.config.widgets
   flex-direction: column;
   justify-content: center;
   gap: 12px;
-  padding: 48px 6vw;
-}
-
-/* 自动双栏作为一组居中，宽屏的多余空间留在两侧，而不是留在 Logo 和表单之间。 */
-.auth-shell:not(.auth-shell--aside-fixed, .auth-shell--aside-hidden) {
-  .auth-shell__body {
-    justify-content: center;
-  }
-
-  .auth-shell__aside {
-    flex: 0 1 clamp(320px, 27%, 392px);
-    min-width: 0;
-    padding-inline: 24px;
-  }
+  padding: 48px 0;
+  min-width: 0;
 }
 
 .auth-shell--aside-fixed .auth-shell__aside {
@@ -424,15 +412,15 @@ const widgetsClass = computed(() => `auth-shell__widgets--${props.config.widgets
   padding: 32px;
 }
 
-/* 左右分栏：面板列向外侧留出可配置的 gutter，避免卡片贴着屏幕边缘 */
-.auth-shell--right .auth-shell__panel-wrap {
-  width: calc(var(--login-panel-width) + var(--login-panel-gutter, 0px));
-  padding-right: calc(32px + var(--login-panel-gutter, 0px));
+/* 双栏分别锚定两边；空余宽度留在中间，切换方向时边距跟随各自区域。 */
+.auth-shell--right:not(.auth-shell--aside-hidden) {
+  .auth-shell__body { padding-left: var(--login-aside-gutter); padding-right: var(--login-panel-gutter); }
+  .auth-shell__panel-wrap { margin-left: auto; justify-content: flex-end; padding-inline: 0; }
 }
 
-.auth-shell--left .auth-shell__panel-wrap {
-  width: calc(var(--login-panel-width) + var(--login-panel-gutter, 0px));
-  padding-left: calc(32px + var(--login-panel-gutter, 0px));
+.auth-shell--left:not(.auth-shell--aside-hidden) {
+  .auth-shell__body { padding-left: var(--login-panel-gutter); padding-right: var(--login-aside-gutter); }
+  .auth-shell__panel-wrap { margin-right: auto; justify-content: flex-start; padding-inline: 0; }
 }
 
 /* 品牌区隐藏（居中模式 / 窄屏 / 关闭品牌区）时面板占满宽度并居中 */
