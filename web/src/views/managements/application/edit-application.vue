@@ -347,20 +347,20 @@ const samlLink = computed(
 );
 const oidcLink = `${window.location.origin}/.well-known/openid-configuration`;
 const oauthLoginLink = computed(
-  () => `${window.location.origin}/auth/login/${linkGroupName.value ?? ''}`,
+  () => linkGroupName.value ? `${window.location.origin}/auth/login/${linkGroupName.value}` : '',
 );
 const casLinkGroup = computed(() => {
   const base = window.location.origin;
-  const group = linkGroupName.value ?? '';
+  const group = linkGroupName.value;
   const clientId = form.value.clientId ?? '';
   return {
-    login: `${base}/auth/login-cas/${clientId}-${group}`,
+    login: group ? `${base}/auth/login-cas/${clientId}-${group}` : '',
     logout: `${base}/auth/logout`,
-    proxy: `${base}/cas/${group}/${clientId}/proxy`,
-    proxyValidate: `${base}/cas/${group}/${clientId}/proxyValidate`,
-    samlValidate: `${base}/cas/${group}/${clientId}/samlValidate`,
-    serviceValidate: `${base}/cas/${group}/${clientId}/serviceValidate`,
-    validate: `${base}/cas/${group}/${clientId}/validate`,
+    proxy: group ? `${base}/cas/${group}/${clientId}/proxy` : '',
+    proxyValidate: group ? `${base}/cas/${group}/${clientId}/proxyValidate` : '',
+    samlValidate: group ? `${base}/cas/${group}/${clientId}/samlValidate` : '',
+    serviceValidate: group ? `${base}/cas/${group}/${clientId}/serviceValidate` : '',
+    validate: group ? `${base}/cas/${group}/${clientId}/validate` : '',
   };
 });
 
@@ -403,12 +403,18 @@ const groupTreeOptions = computed(() =>
 /** 登入群组必须是顶级群组（后端拒绝 ParentId != 0 的群组，见 AuthController.Login） */
 const accessGroupOptions = computed(() =>
   (groupTree.value as any[])
-    .filter((item) => !item.parentId)
+    .filter((item) => !item.parentId && form.value.groupIds?.includes(item.id))
     .map((item) => ({
       label: String(item.name ?? ''),
       value: String(item.name ?? ''),
     })),
 );
+
+watch(accessGroupOptions, (options) => {
+  if (!options.some(({ value }) => value === linkGroupName.value)) {
+    linkGroupName.value = options[0]?.value ?? null;
+  }
+});
 
 const providerSelectOptions = computed(() =>
   providerOptions.value.map((item) => ({
@@ -663,8 +669,9 @@ const previewApplication = computed<ApplicationDetail>(() => {
                 <NFormItem :label="t('applications.form.link.loginGroup')">
                   <NSelect
                     v-model:value="linkGroupName"
+                    :disabled="!accessGroupOptions.length"
                     :options="accessGroupOptions"
-                    :placeholder="t('ui.placeholderSelect')"
+                    :placeholder="t('common.none')"
                     style="width: 240px"
                   />
                 </NFormItem>
@@ -681,11 +688,11 @@ const previewApplication = computed<ApplicationDetail>(() => {
                 </NFormItem>
                 <NFormItem :label="t('applications.form.link.samlMetadata')">
                   <NInputGroup>
-                    <NInput readonly :value="`${samlLink}-${linkGroupName ?? ''}`" />
-                    <NButton @click="handleCopy('saml link')">
+                    <NInput readonly :value="linkGroupName ? `${samlLink}-${linkGroupName}` : ''" />
+                    <NButton :disabled="!linkGroupName" @click="handleCopy('saml link')">
                       <template #icon><AppIcon icon="copy" /></template>
                     </NButton>
-                    <NButton @click="downloadMetadata">
+                    <NButton :disabled="!linkGroupName" @click="downloadMetadata">
                       <template #icon><AppIcon icon="download" /></template>
                     </NButton>
                   </NInputGroup>
@@ -730,7 +737,8 @@ const previewApplication = computed<ApplicationDetail>(() => {
                       />
                       <NSelect
                         v-if="value.name && loginMethodMap[value.name]?.rule"
-                        v-model:value="value.rule"
+                        :value="value.rule === 'all' ? '' : value.rule ?? ''"
+                        @update:value="value.rule = $event"
                         :options="loginMethodMap[value.name]?.rule ?? []"
                         :placeholder="t('applications.form.provider.rulePlaceholder')"
                       />

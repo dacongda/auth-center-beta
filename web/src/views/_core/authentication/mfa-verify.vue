@@ -196,6 +196,7 @@ async function handleVerify() {
         <NFormItem :show-label="false">
           <SendCode
             :key="request.mfaVerifyId"
+            class="mfa__code"
             v-model:code="code"
             :application-id="application?.id"
             :captcha-provider="captchaProvider"
@@ -271,6 +272,11 @@ async function handleVerify() {
 .mfa__form {
   display: flex;
   flex-direction: column;
+}
+
+.mfa__code {
+  width: 100%;
+  min-width: 0;
 }
 
 .mfa__switch {
