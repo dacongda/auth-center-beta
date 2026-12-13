@@ -49,6 +49,19 @@ public sealed class AccountSecurityTests
     }
 
     [Fact]
+    public void Only_admin_can_reset_password_and_invalidate_sessions()
+    {
+        var user = Account();
+        var request = new UpdateUserRequest { Id = user.Id, Name = user.Name, NewPassword = "new-test-password" };
+        Assert.Throws<UnauthorizedAccessException>(() => AccountSecurity.ApplyUpdate(user, request, Caller(user.Id, "user")));
+        Assert.Equal("unchanged-test-hash", user.Password);
+        Assert.True(AccountSecurity.ApplyUpdate(user, request, Caller("operator", "admin")));
+        Assert.True(user.VerifyPassword(request.NewPassword));
+        Assert.False(AccountSecurity.IsCurrent(user, "old-generation"));
+        Assert.True(user.EnableTotpMfa);
+    }
+
+    [Fact]
     public void Ordinary_user_cannot_modify_someone_else()
     {
         var target = Account();

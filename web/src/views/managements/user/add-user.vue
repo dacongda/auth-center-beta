@@ -31,7 +31,7 @@ import { toGroupTreeOptions } from './group-tree';
 
 /**
  * 用户新增 / 编辑共用。
- * 字段与旧版一致：编号、用户名、密码（仅新增）、邮箱、手机号、管理员、角色组、
+ * 字段包括编号、用户名、密码（编辑时可选）、邮箱、手机号、管理员、角色组、
  * 归属群组、继承角色（只读），并按后端模型补充「禁用账号」(isForbidden)。
  */
 defineOptions({ name: 'EditUser' });
@@ -67,8 +67,7 @@ const schema = () =>
       roles: z.array(z.string()),
     })
     .superRefine((value, context) => {
-      // 密码只在新增时必填（编辑接口不接受密码字段）
-      if (!editing.value && !value.password.trim()) {
+      if ((!editing.value || value.password !== '') && !value.password.trim()) {
         context.addIssue({
           code: z.ZodIssueCode.custom,
           message: t('users.validation.passwordRequired'),
@@ -173,7 +172,9 @@ async function handleSubmit(): Promise<void> {
       roles: values.roles,
     };
     if (userId.value) {
-      const result = await updateUserApi({ ...payload, id: userId.value });
+      const result = await updateUserApi({ ...payload, id: userId.value,
+        ...(values.password !== '' ? { newPassword: values.password } : {}),
+      });
       // 修改「自己」的安全信息时后端会吊销全部会话，必须按提示重新登录
       if (result?.requireReLogin) {
         message.warning(t('users.form.securityChanged'));
@@ -251,14 +252,14 @@ watch(userId, () => {
           </NFormItem>
 
           <NFormItem
-            v-if="!editing"
             :feedback="form.feedback('password')"
             :validation-status="form.status('password')"
             :label="t('users.form.password')"
           >
             <NInput
               v-model:value="form.model.password"
-              :placeholder="t('users.form.passwordPlaceholder')"
+              :input-props="{ autocomplete: 'new-password' }"
+              :placeholder="editing ? t('users.form.resetPasswordHint') : t('users.form.passwordPlaceholder')"
               show-password-on="mousedown"
               type="password"
               @update:value="() => form.clearError('password')"

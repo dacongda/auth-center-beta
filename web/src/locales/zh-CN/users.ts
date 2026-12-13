@@ -68,12 +68,14 @@ export default {
       namePlaceholder: '请输入用户名',
       password: '密码',
       passwordPlaceholder: '请输入密码',
+      resetPasswordHint: '留空保持原密码；设置新密码将使该用户重新登录',
       phone: '手机号',
       phonePlaceholder: '请输入手机号',
       roles: '角色组',
       securityChanged: '安全信息已修改，请重新登录',
     },
     import: {
+      downloadTemplate: '下载导入模板',
       columns: {
         email: '邮箱',
         name: '用户名',

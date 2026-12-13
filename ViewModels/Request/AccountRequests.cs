@@ -39,6 +39,7 @@ public sealed class UnbindThirdPartyRequest
 
 public sealed class UpdateUserRequest
 {
+    public string? NewPassword { get; set; }
     [Required]
     public string Id { get; set; } = "";
     [Required]

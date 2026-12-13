@@ -261,6 +261,7 @@ onMounted(() => {
                 {{ t('users.list.addUser') }}
               </NButton>
               <NButton @click="openImport">{{ t('users.import.title') }}</NButton>
+              <NButton tag="a" href="/user-import-template.xlsx" download>{{ t('users.import.downloadTemplate') }}</NButton>
             </template>
             <template #tools>
               <NButton @click="query()">{{ t('common.refreshPage') }}</NButton>
@@ -289,6 +290,7 @@ onMounted(() => {
       :title="t('users.import.title')"
     >
       <div class="user-import">
+        <a href="/user-import-template.xlsx" download>{{ t('users.import.downloadTemplate') }}</a>
         <NSelect
           v-model:value="importGroupId"
           :options="importGroupOptions"

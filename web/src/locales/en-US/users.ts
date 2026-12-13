@@ -70,12 +70,14 @@ const enUS: typeof zhCN = {
       namePlaceholder: 'Enter a username',
       password: 'Password',
       passwordPlaceholder: 'Enter a password',
+      resetPasswordHint: 'Leave blank to keep the password. Changing it signs the user out.',
       phone: 'Phone',
       phonePlaceholder: 'Enter a phone number',
       roles: 'Roles',
       securityChanged: 'Security settings updated. Please sign in again.',
     },
     import: {
+      downloadTemplate: 'Download import template',
       columns: {
         email: 'Email',
         name: 'Username',

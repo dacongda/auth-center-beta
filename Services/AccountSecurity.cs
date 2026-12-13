@@ -61,6 +61,8 @@ public static class AccountSecurity
         if (!CanUpdate(caller, target.Id) || !string.Equals(request.Id, target.Id, StringComparison.Ordinal))
             throw new UnauthorizedAccessException("无权修改");
         if (string.IsNullOrWhiteSpace(request.Name)) throw new ValidationException("用户名不能为空");
+        if (!string.IsNullOrEmpty(request.NewPassword) && !caller.IsInRole("admin"))
+            throw new UnauthorizedAccessException("只有管理员可以重设密码");
 
         // Self-service callers may change ONLY their display name through this endpoint.
         target.Name = request.Name;
@@ -68,6 +70,11 @@ public static class AccountSecurity
         if (!caller.IsInRole("admin")) return false;
 
         var securityChanged = false;
+        if (!string.IsNullOrEmpty(request.NewPassword))
+        {
+            target.Password = HashPassword(request.NewPassword);
+            securityChanged = true;
+        }
         if (request.Roles is not null)
         {
             var roles = NormalizeRoles(request.Roles);
