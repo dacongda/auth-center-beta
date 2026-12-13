@@ -19,6 +19,7 @@ import EditBasicInfo from './account-board/edit-basic-info.vue';
 import EditSafeInfo from './account-board/edit-safe-info.vue';
 import EditThirdPartInfo from './account-board/edit-third-part-info.vue';
 import SessionManagement from './account-board/session-management.vue';
+import SshKeys from './account-board/ssh-keys.vue';
 
 defineOptions({ name: 'EditAccount' });
 
@@ -38,7 +39,7 @@ defineOptions({ name: 'EditAccount' });
  *
  * 群组信息按需独立加载，不影响个人资料、安全设置或会话管理。
  */
-const TAB_NAMES = ['BasicInfo', 'SafeInfo', 'ThirdPartInfo', 'SessionManagement'] as const;
+const TAB_NAMES = ['BasicInfo', 'SafeInfo', 'ThirdPartInfo', 'SessionManagement', 'SshKeys'] as const;
 type TabName = (typeof TAB_NAMES)[number];
 
 /** 菜单项顺序与文案对齐旧版（含旧版「第三方登陆」的用词）；computed 保证切语言即时刷新 */
@@ -47,6 +48,7 @@ const MENU_OPTIONS = computed<MenuOption[]>(() => [
   { key: 'SafeInfo', label: t('account.edit.tabs.safeInfo') },
   { key: 'ThirdPartInfo', label: t('account.edit.tabs.thirdParty') },
   { key: 'SessionManagement', label: t('account.edit.tabs.sessions') },
+  { key: 'SshKeys', label: t('account.edit.tabs.sshKeys') },
 ]);
 
 const route = useRoute();
@@ -130,7 +132,7 @@ async function loadGroups() {
 
 function loadTab() {
   const tab = activeTab.value;
-  if (route.name !== 'EditAccount' || tab === 'SessionManagement') return;
+  if (route.name !== 'EditAccount' || tab === 'SessionManagement' || tab === 'SshKeys') return;
   if (!myInfo.value && !loading.value) void loadProfile();
   if (tab === 'BasicInfo' || tab === 'ThirdPartInfo') void loadGroups();
 }
@@ -157,6 +159,7 @@ watch(activeTab, loadTab, { immediate: true });
 
         <div class="account-panel__body">
           <SessionManagement v-if="activeTab === 'SessionManagement'" />
+          <SshKeys v-else-if="activeTab === 'SshKeys'" />
           <NSpin v-else :show="loading" class="account-panel__spin">
             <div v-if="!myInfo" class="account-panel__placeholder">
               <NButton v-if="!loading" @click="loadTab">{{ t('common.refresh') }}</NButton>

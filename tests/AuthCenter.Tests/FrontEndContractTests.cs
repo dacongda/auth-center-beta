@@ -144,6 +144,35 @@ public sealed class FrontEndContractTests
         Assert.Contains("ORDER BY", capture.Commands[1]);
     }
 
+    [Theory]
+    [InlineData(false, false, null, 403, 1)]
+    [InlineData(true, false, null, 403, 1)]
+    [InlineData(true, false, "alice", 200, 2)]
+    [InlineData(true, true, null, 200, 2)]
+    public async Task Ssh_keys_are_only_queried_for_authorized_group_and_read_mode(
+        bool assigned, bool bulk, string? userId, int status, int queries)
+    {
+        var capture = new QueryCapture { AllowBulkSshKeys = bulk };
+        using var db = TestDb(capture);
+        var controller = new SshKeysController(db)
+            { ControllerContext = new() { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() } };
+        controller.HttpContext.Items["application"] = new Application { GroupIds = assigned ? [8] : [9] };
+        var result = Assert.IsAssignableFrom<Microsoft.AspNetCore.Mvc.ObjectResult>(await controller.ReadGroup(8, userId));
+        Assert.Equal(status, result.StatusCode);
+        Assert.Equal(queries, capture.Commands.Count);
+        if (status == 200)
+        {
+            var sql = capture.Commands.Last();
+            Assert.Contains("user_ssh_keys", sql);
+            Assert.Contains("group_id", sql);
+            Assert.Contains("is_forbidden", sql);
+            Assert.Contains("WITH RECURSIVE permitted", sql);
+            Assert.Contains("g.parent_id = p.id", sql);
+            Assert.Contains("LIMIT", sql);
+        }
+        Assert.DoesNotContain("user_ssh_keys", db.User.AsNoTracking().ToQueryString());
+    }
+
     // Run the real Npgsql query translator with empty local result sets, never a live database.
     private static AuthCenterDbContext TestDb(QueryCapture capture) => new(
         new DbContextOptionsBuilder<AuthCenterDbContext>()
@@ -161,10 +190,24 @@ public sealed class FrontEndContractTests
     private sealed class QueryCapture : DbCommandInterceptor
     {
         public List<string> Commands { get; } = [];
+        public bool AllowBulkSshKeys { get; init; }
         private InterceptionResult<DbDataReader> Read(DbCommand command)
         {
             Commands.Add(command.CommandText);
             var rows = new DataTable();
+            if (command.CommandText.Contains("WITH RECURSIVE permitted", StringComparison.Ordinal)
+                && !command.CommandText.Contains("user_ssh_keys", StringComparison.Ordinal))
+            {
+                rows.Columns.Add("exists", typeof(bool));
+                rows.Rows.Add(false);
+                return InterceptionResult<DbDataReader>.SuppressWithResult(rows.CreateDataReader());
+            }
+            if (command.CommandText.Contains("SELECT g.allow_bulk_ssh_keys", StringComparison.Ordinal))
+            {
+                rows.Columns.Add("allow_bulk_ssh_keys", typeof(bool));
+                rows.Rows.Add(AllowBulkSshKeys);
+                return InterceptionResult<DbDataReader>.SuppressWithResult(rows.CreateDataReader());
+            }
             rows.Columns.Add("count", typeof(int));
             if (command.CommandText.Contains("count(", StringComparison.OrdinalIgnoreCase)) rows.Rows.Add(0);
             return InterceptionResult<DbDataReader>.SuppressWithResult(rows.CreateDataReader());

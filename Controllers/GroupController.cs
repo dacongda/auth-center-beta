@@ -293,6 +293,7 @@ namespace AuthCenter.Controllers
                 .SetProperty(g => g.DefaultRoles, group.DefaultRoles)
                 .SetProperty(g => g.DefaultApplicationId, group.DefaultApplicationId)
                 .SetProperty(g => g.DisableSignup, group.DisableSignup)
+                .SetProperty(g => g.AllowBulkSshKeys, group.AllowBulkSshKeys)
                 .SetProperty(g => g.ParentId, group.ParentId)
                 .SetProperty(g => g.TopId, group.TopId)
                 .SetProperty(g => g.ParentChain, group.ParentChain)

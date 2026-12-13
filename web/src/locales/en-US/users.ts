@@ -13,6 +13,8 @@ const enUS: typeof zhCN = {
     },
     form: {
       addTitle: 'Add group',
+      allowBulkSshKeys: 'Bulk SSH key access',
+      bulkSshKeysHint: 'Include this group’s members in bulk SSH key requests. Apps can only read keys for members of their authorized groups and subgroups. Bulk requests exclude members of subgroups where this setting is off.',
       back: 'Go back',
       defaultApplication: 'Default application',
       defaultRoles: 'Default roles',

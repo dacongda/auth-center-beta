@@ -11,6 +11,8 @@ export default {
     },
     form: {
       addTitle: '新增群组',
+      allowBulkSshKeys: '批量读取 SSH 公钥',
+      bulkSshKeysHint: '开启后，本组成员的公钥可被批量读取。应用只能读取其授权群组及下属群组成员的公钥；批量读取不含未开启此项的子群组成员。',
       back: '返回上一页',
       defaultApplication: '默认应用',
       defaultRoles: '默认角色组',

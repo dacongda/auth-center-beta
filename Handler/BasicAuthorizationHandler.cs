@@ -1,4 +1,4 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -47,9 +47,11 @@ namespace AuthCenter.Handler
                 return Task.FromResult(AuthenticateResult.Fail("错误的认证方式"));
             }
 
-            var credentials = Encoding.UTF8.GetString(Convert.FromBase64String(headerValue.Parameter ?? "")).Split(':', 2);
+            string[] credentials;
+            try { credentials = Encoding.UTF8.GetString(Convert.FromBase64String(headerValue.Parameter ?? "")).Split(':', 2); }
+            catch (FormatException) { credentials = []; }
 
-            if (credentials.Length != 2)
+            if (credentials.Length != 2 || string.IsNullOrEmpty(credentials[0]) || string.IsNullOrEmpty(credentials[1]))
             {
                 _failReason = "invalid_request";
                 _failReasonDescription = "Error encoding";

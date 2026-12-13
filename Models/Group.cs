@@ -25,6 +25,8 @@ namespace AuthCenter.Models
         /// 禁止注册
         /// </summary>
         public bool DisableSignup { get; set; } = false;
+        /// <summary>允许批量读取本群组成员的 SSH 公钥。</summary>
+        public bool AllowBulkSshKeys { get; set; }
         /// <summary>
         /// 上级Id
         /// </summary>

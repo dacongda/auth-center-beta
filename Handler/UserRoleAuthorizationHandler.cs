@@ -27,6 +27,7 @@ namespace AuthCenter.Handler
         {
             var token = Request.Headers.Authorization.ToString();
             if (string.IsNullOrWhiteSpace(token)) return AuthenticateResult.Fail("token不能为空");
+            if (token.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase)) return AuthenticateResult.NoResult();
             var cachedJson = await _cache.GetStringAsync($"Login:Auth:{token}");
             if (string.IsNullOrWhiteSpace(cachedJson)) return AuthenticateResult.Fail("token无效");
 

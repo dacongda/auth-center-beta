@@ -14,6 +14,32 @@ export function getMyInfoApi() {
   return http.get<User>('/user/myInfo');
 }
 
+export interface AccountSshKey {
+  id: number;
+  name?: string;
+  publicKey: string;
+  fingerprint: string;
+  createdAt: string;
+}
+
+const sshKeysUrl = '/account/ssh-keys';
+
+export function getMySshKeysApi() {
+  return http.get<AccountSshKey[]>(sshKeysUrl);
+}
+
+export function addMySshKeyApi(publicKey: string, name?: string) {
+  return http.post(sshKeysUrl, { publicKey, name });
+}
+
+export function renameMySshKeyApi(id: number, name: string) {
+  return http.put(`${sshKeysUrl}/${id}`, { name });
+}
+
+export function deleteMySshKeyApi(id: number) {
+  return http.delete(`${sshKeysUrl}/${id}`);
+}
+
 /** 按 Id 查询用户 */
 export function getUserApi(params: { id: string }) {
   return http.get<User>('/user', { params });

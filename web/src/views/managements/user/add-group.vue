@@ -6,6 +6,8 @@ import type { Group } from '@/types/models';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
+import { useMediaQuery } from '@vueuse/core';
+
 import {
   NButton,
   NCard,
@@ -43,6 +45,7 @@ defineOptions({ name: 'EditGroup' });
 const route = useRoute();
 const router = useRouter();
 const message = useMessage();
+const narrowForm = useMediaQuery('(max-width: 640px)');
 
 const groupId = computed(() => (route.params.id ? Number(route.params.id) : null));
 const editing = computed(() => Boolean(groupId.value));
@@ -58,6 +61,7 @@ function queryParentId(): number {
 /** schema 用工厂函数：每次校验时构建，提示文案跟随当前语言 */
 const schema = () =>
   z.object({
+    allowBulkSshKeys: z.boolean(),
     defaultApplicationId: z.number().nullable(),
     defaultRoles: z.array(z.string()),
     disableSignup: z.boolean(),
@@ -77,6 +81,7 @@ type GroupFormValues = z.infer<ReturnType<typeof schema>>;
 
 function createEmptyValues(): GroupFormValues {
   return {
+    allowBulkSshKeys: false,
     defaultApplicationId: null,
     defaultRoles: [],
     disableSignup: false,
@@ -88,6 +93,7 @@ function createEmptyValues(): GroupFormValues {
 
 function toFormValues(group: Group): GroupFormValues {
   return {
+    allowBulkSshKeys: group.allowBulkSshKeys ?? false,
     defaultApplicationId: group.defaultApplicationId ?? null,
     defaultRoles: group.defaultRoles ?? [],
     disableSignup: Boolean(group.disableSignup),
@@ -155,6 +161,7 @@ async function handleSubmit(): Promise<void> {
   saving.value = true;
   try {
     const payload = {
+      allowBulkSshKeys: values.allowBulkSshKeys,
       defaultApplicationId: values.defaultApplicationId,
       defaultRoles: values.defaultRoles,
       disableSignup: values.disableSignup,
@@ -203,7 +210,7 @@ watch(groupId, () => {
 
     <NCard>
       <NSpin :show="loading">
-        <NForm label-placement="left" label-width="120">
+        <NForm :label-placement="narrowForm ? 'top' : 'left'" label-width="auto">
           <NFormItem
             :feedback="form.feedback('name')"
             :validation-status="form.status('name')"
@@ -240,6 +247,10 @@ watch(groupId, () => {
 
           <NFormItem v-if="!form.model.parentId" :label="t('groups.form.disableSignup')">
             <NSwitch v-model:value="form.model.disableSignup" />
+          </NFormItem>
+
+          <NFormItem :label="t('groups.form.allowBulkSshKeys')" :feedback="t('groups.form.bulkSshKeysHint')">
+            <NSwitch v-model:value="form.model.allowBulkSshKeys" :aria-label="t('groups.form.allowBulkSshKeys')" />
           </NFormItem>
 
           <NFormItem :label="t('groups.form.defaultRoles')">

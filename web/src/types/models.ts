@@ -31,6 +31,7 @@ export interface User extends Omit<BaseModel, 'id'> {
 
 export interface Group extends BaseModel {
   name: string;
+  allowBulkSshKeys?: boolean;
   displayName?: string;
   defaultRoles?: string[];
   disableSignup?: boolean;

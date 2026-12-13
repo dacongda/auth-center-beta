@@ -21,6 +21,7 @@ namespace AuthCenter.Data
         public DbSet<WebAuthnCredential> WebAuthnCredential { get; set; } = default!;
         public DbSet<UserThirdpartInfo> UserThirdpartInfos { get; set; } = default!;
         public DbSet<UserSession> UserSessions { get; set; } = default!;
+        public DbSet<UserSshKey> UserSshKeys { get; set; } = default!;
         public DbSet<UploadFile> UploadFiles { get; set; } = default!;
 
         public override int SaveChanges()
@@ -38,6 +39,16 @@ namespace AuthCenter.Data
         {
             modelBuilder.Entity<User>().Property(u => u.SecurityStamp)
                 .IsConcurrencyToken().HasDefaultValueSql("replace(gen_random_uuid()::text, '-', '')");
+
+            modelBuilder.Entity<UserSshKey>(key =>
+            {
+                key.Property(k => k.Name).HasMaxLength(100).HasDefaultValue(string.Empty);
+                key.HasIndex(k => new { k.UserId, k.Fingerprint }).IsUnique()
+                    .HasDatabaseName("ix_user_ssh_keys_user_id_fingerprint");
+                key.HasOne<User>().WithMany().HasForeignKey(k => k.UserId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+            modelBuilder.Entity<Group>().Property(g => g.AllowBulkSshKeys).HasDefaultValue(false);
 
             // 群组用户一对多关系
             modelBuilder.Entity<Group>()
