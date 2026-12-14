@@ -17,7 +17,7 @@ const enUS: typeof zhCN = {
       nameRequired: 'Name cannot be empty',
       nameUnchanged: 'Name has not changed',
       noGroup: 'Ungrouped',
-      roles: 'Roles',
+      roles: 'Personal roles',
       saveSuccess: 'Saved',
       update: 'Update',
       uploadAvatar: 'Upload avatar',

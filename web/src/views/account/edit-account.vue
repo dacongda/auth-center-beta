@@ -13,7 +13,7 @@ import AppPage from '@/components/AppPage.vue';
 import { t } from '@/locales';
 import { useAuthStore } from '@/stores/auth';
 import { useUserStore } from '@/stores/user';
-import { getFlatGroupTree, getRolesByParentChain } from '@/utils/group';
+import { getFlatGroupTree, getGroupPath, getInheritedRoles } from '@/utils/group';
 
 import EditBasicInfo from './account-board/edit-basic-info.vue';
 import EditSafeInfo from './account-board/edit-safe-info.vue';
@@ -73,20 +73,11 @@ const activeTab = computed<TabName>(() => {
     : 'BasicInfo';
 });
 
-const currentGroup = computed(
-  () => groups.value.find((item) => item.id === myInfo.value?.groupId) ?? null,
-);
-const groupName = computed(() => currentGroup.value?.name ?? '');
+const groupPath = computed(() => getGroupPath(groups.value, myInfo.value?.groupId));
+const groupName = computed(() => groupPath.value.at(-1)?.name ?? '');
 // 绑定回调也走登录接口，只接受顶级群组；资料页仍展示用户实际所属的群组。
-const bindingGroupName = computed(() => {
-  const group = currentGroup.value;
-  if (!group) return '';
-  const rootId = group.topId || group.id;
-  return groups.value.find((item) => item.id === rootId && !item.parentId)?.name ?? '';
-});
-const inheritRoles = computed(() =>
-  getRolesByParentChain(groups.value, currentGroup.value?.parentChain ?? ''),
-);
+const bindingGroupName = computed(() => groupPath.value[0]?.name ?? '');
+const inheritRoles = computed(() => getInheritedRoles(groupPath.value));
 const application = computed<null | ApplicationDetail>(
   () => userStore.userInfo?.loginApplication ?? null,
 );

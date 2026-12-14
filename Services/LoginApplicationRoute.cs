@@ -2,9 +2,12 @@ using AuthCenter.Models;
 
 namespace AuthCenter.Services;
 
-/// <summary>Resolve display and metadata routes. Token and login requests always use the exact client ID.</summary>
+/// <summary>Resolve login organizations. Token and login requests always use the exact client ID.</summary>
 public static class LoginApplicationRoute
 {
+    public static bool AllowsUser(Application app, User user) =>
+        GroupHierarchy.RootId(user) is int rootId && app.GroupIds.Contains(rootId);
+
     // Use the same root/default-application requirements as AuthController.Login.
     public static IQueryable<Group> AllowedGroups(IQueryable<Group> groups, int[] groupIds) =>
         groups.Where(g => g.ParentId == 0 && g.DefaultApplicationId != null && groupIds.Contains(g.Id))

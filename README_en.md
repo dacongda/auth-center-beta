@@ -39,7 +39,8 @@ A single ASP.NET Core 10 service hosts the Vue 3 login pages, admin console, and
   - Built-in rate limiting on login and verification endpoints, session invalidation via security stamp on password/MFA/permission changes, session listing, and token revocation.
 - **Application, Group & User Administration**
   - Register multiple client applications with independent redirect URIs, scopes, signing certificates (RSA / ECDSA), token lifetimes, and customizable login page branding.
-  - Administrators can manage nested groups and inherited roles, reset user passwords, and create or update accounts with the [Excel import template](./web/public/user-import-template.xlsx).
+  - Only administrators assigned directly to `built-in` manage the platform. Administrators assigned directly to another top-level group manage users in its subtree and applications exclusive to that organization. They have read-only access to login audits for those users. Shared clients remain platform-managed.
+  - Business roles are inherited from all ancestor groups. Administrators can reset passwords and create or update accounts with the [Excel import template](./web/public/user-import-template.xlsx) within their scope.
 - **Pluggable Providers** (configured in the admin console)
   - **External IdPs**: OAuth 2.0, OIDC, SAML 2.0, and WeChat.
   - **CAPTCHA**: Built-in image CAPTCHA, hCaptcha, reCAPTCHA v2, Cloudflare Turnstile, Aliyun Captcha, and Tencent TSec.
@@ -101,7 +102,7 @@ Open [http://localhost:8080](http://localhost:8080) and sign in with the seeded 
 Sign in to the admin console and create or edit an application with:
 
 - **Client ID** (also used for SAML/CAS routing) and **Client Secret** (server-side only, for token exchange, introspection, and authorized SSH public key reads)
-- **Allowed redirect URIs** (validated against exact registered URIs for OAuth `redirect_uri`, SAML ACS, and CAS `service`)
+- **Allowed redirect URIs** (OAuth `redirect_uri`, SAML ACS, CAS `service`): exact matches by default. Use `https://example.com/*` only if every path on that origin is trusted. It does not include other schemes, ports or subdomains. Registering the exact callback already allows its origin to fetch Discovery and JWKS via CORS. UserInfo additionally checks the bearer token’s own client. See the [Grafana example](./docs/system-guide.md#41-单点登录协议oidc--saml--cas).
 - **Authorized groups**, **scopes**, and **signing certificate**
 - **Login methods and external IdPs** (optional)
 

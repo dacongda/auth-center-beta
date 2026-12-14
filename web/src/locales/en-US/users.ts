@@ -17,7 +17,7 @@ const enUS: typeof zhCN = {
       bulkSshKeysHint: 'Include this group’s members in bulk SSH key requests. Apps can only read keys for members of their authorized groups and subgroups. Bulk requests exclude members of subgroups where this setting is off.',
       back: 'Go back',
       defaultApplication: 'Default application',
-      defaultRoles: 'Default roles',
+      defaultRoles: 'Default business roles',
       disableSignup: 'Disable sign-up',
       displayName: 'Display name',
       displayNamePlaceholder: 'Enter the group display name',
@@ -33,10 +33,6 @@ const enUS: typeof zhCN = {
       deleteConfirm: 'Delete group {name}?',
       refreshChain: 'Refresh group chain',
       title: 'Groups',
-    },
-    role: {
-      admin: 'Administrator',
-      user: 'User',
     },
     validation: {
       displayNameRequired: 'Enter a display name',
@@ -55,6 +51,7 @@ const enUS: typeof zhCN = {
     },
     form: {
       addTitle: 'Add user',
+      adminHint: 'Only direct members of a top-level group can be administrators. Administrators in built-in manage the platform. Others can only manage users and dedicated applications in their organization and its subgroups.',
       back: 'Go back',
       editTitle: 'Edit user',
       email: 'Email',
@@ -73,7 +70,9 @@ const enUS: typeof zhCN = {
       resetPasswordHint: 'Leave blank to keep the password. Changing it signs the user out.',
       phone: 'Phone',
       phonePlaceholder: 'Enter a phone number',
-      roles: 'Roles',
+      roles: 'Personal roles',
+      rolesHint: 'Business roles do not grant administrative access. The names admin, user and platform-admin are reserved.',
+      rolesPlaceholder: 'Enter a business role and press Enter',
       securityChanged: 'Security settings updated. Please sign in again.',
     },
     import: {
@@ -103,10 +102,6 @@ const enUS: typeof zhCN = {
       deleteConfirm: 'Delete user {name}?',
       title: 'Users',
     },
-    role: {
-      admin: 'Administrator',
-      user: 'User',
-    },
     tree: {
       addChildGroup: 'Add subgroup',
       viewGroupInfo: 'View group details',
@@ -116,7 +111,9 @@ const enUS: typeof zhCN = {
       user: 'Regular user',
     },
     validation: {
+      businessRole: 'Role names cannot be blank or use admin, user or platform-admin',
       email: 'Enter a valid email address',
+      groupRequired: 'Choose a group in your organization',
       idRequired: 'Enter an ID',
       nameRequired: 'Enter a username',
       passwordRequired: 'Enter a password',

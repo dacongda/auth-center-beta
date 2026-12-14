@@ -3,6 +3,7 @@ using AuthCenter.Handler;
 using AuthCenter.HostServices;
 using AuthCenter.Services;
 using AuthCenter.ViewModels;
+using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -28,7 +29,12 @@ builder.Services.AddAuthentication(config =>
      config.AddScheme<BasicAuthorizationHandler>(BasicAuthorizationHandler.BasicSchemeName, BasicAuthorizationHandler.BasicSchemeName);
      config.AddScheme<BearerAuthorizationHandler>(BearerAuthorizationHandler.BearerSchemeName, BearerAuthorizationHandler.BearerSchemeName);
  });
-//builder.Services.AddAuthentication();
+builder.Services.AddAuthorization(options =>
+    options.AddPolicy(ManagementScope.PlatformPolicy, policy => policy
+        .AddAuthenticationSchemes(UserRoleAuthorizationHandler.UserRoleSchemeName)
+        .RequireAuthenticatedUser().RequireRole(ManagementScope.PlatformRole)));
+builder.Services.AddCors();
+builder.Services.AddScoped<ICorsPolicyProvider, OidcCorsPolicyProvider>();
 builder.Services.AddControllers().ConfigureApiBehaviorOptions(options =>
 {
     options.InvalidModelStateResponseFactory = context =>
@@ -142,6 +148,8 @@ app.UseHttpsRedirection();
 app.UseStaticFiles();
 app.UseDefaultFiles();
 
+app.UseRouting();
+app.UseCors();
 app.UseSession();
 app.UseMiddleware<SessionInitializationMiddleware>();
 app.UseAuthentication();

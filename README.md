@@ -39,7 +39,8 @@ HuiPass 集中管理用户身份、单点登录（SSO）和客户端应用接入
   - 内置登录与验证接口限流、密码/MFA/权限变更后的会话失效机制（SecurityStamp），以及会话查看与令牌撤销。
 - **应用、群组与用户管理**
   - 支持多客户端应用注册，可分别配置回调地址、作用域、签名证书（RSA / ECDSA）、令牌有效期与登录页样式。
-  - 支持层级群组、角色继承和管理员重设用户密码。可在「管理 → 用户列表」下载 [Excel 导入模板](./web/public/user-import-template.xlsx)，批量新增或更新用户。
+  - 支持层级群组和角色继承。直属 `built-in` 的管理员拥有全局管理权限，其他顶级群组的直属管理员可管理本组织及下级人员和专属应用，并只读审计本组织人员的登录会话。详见[组织管理范围](./docs/system-guide.md#3-系统管理员组织应用与安全配置)。
+  - 管理员可重设用户密码，在「管理 → 用户列表」下载 [Excel 导入模板](./web/public/user-import-template.xlsx)，批量新增或更新用户。
 - **可插拔外部集成**（在管理后台按需配置）
   - **外部身份源**：OAuth 2.0、OIDC、SAML 2.0、微信。
   - **验证码**：内置图形验证码、hCaptcha、reCAPTCHA v2、Cloudflare Turnstile、阿里云验证码、腾讯云验证码。
@@ -101,7 +102,7 @@ docker compose ps
 使用管理员账号登录控制台后，新建或编辑应用并确认以下配置：
 
 - **Client ID**（也是 SAML / CAS 路由标识）和 **Client Secret**（仅在应用服务端使用，用于令牌交换、校验及授权范围内的 SSH 公钥读取）
-- **允许的回调地址**（OAuth `redirect_uri`、SAML ACS 与 CAS `service` 均按登记地址校验）
+- **允许的回调地址**（OAuth `redirect_uri`、SAML ACS 与 CAS `service`）：默认精确匹配。整站可信时可登记 `https://example.com/*`，仅放行同协议、主机和端口下的路径。发现文档和公钥集按登记地址的来源开放跨域读取，无需通配符。详见 [Grafana 接入及跨域规则](./docs/system-guide.md#41-单点登录协议oidc--saml--cas)。
 - **允许登录的群组**、**作用域（Scopes）**与**签名证书**
 - **登录方式及外部身份源**（可选）
 

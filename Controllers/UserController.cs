@@ -7,6 +7,7 @@ using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
 using AuthCenter.ViewModels.Response;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
@@ -27,6 +28,10 @@ namespace AuthCenter.Controllers
         private readonly AuthCenterDbContext _authCenterDbContext;
         private readonly IConfiguration _configuration;
         private readonly IVerificationCodeService _verificationCodes;
+        private ManagementScope Scope => ManagementScope.Current(HttpContext);
+        private IQueryable<User> EditableUsers => User.IsInRole("admin")
+            ? Scope.Users(_authCenterDbContext)
+            : _authCenterDbContext.User.Where(u => u.Id == User.Identity!.Name);
 
         public UserController(ILogger<UserController> logger, IDistributedCache cache, AuthCenterDbContext authCenterDbContext, IConfiguration configuration, IVerificationCodeService verificationCodes)
         {
@@ -42,18 +47,19 @@ namespace AuthCenter.Controllers
         public JSONResult List(int page, int pageSize, string? parentChain, string? sortBy, string? sortOrder)
         {
 
-            var countQuery = _authCenterDbContext.User.AsQueryable();
-            var query = _authCenterDbContext.User.Include(u => u.Group)
-                .Select(user => new { user.Id, user.Email, user.Name, user.Phone, user.GroupId, groupName = user.Group!.Name, isAdmin = user.IsAdmin });
+            var query = Scope.Users(_authCenterDbContext).AsNoTracking();
             if (parentChain != null)
             {
-                var groupIds = (from g in _authCenterDbContext.Group where g.ParentChain.StartsWith(parentChain + '/') || g.ParentChain == parentChain select g.Id).ToList();
-                countQuery = countQuery.Where(u => groupIds.Contains(u.GroupId ?? 0));
-                query = query.Where(u => groupIds.Contains(u.GroupId ?? 0));
+                query = query.Where(u => u.Group != null && (u.Group.ParentChain == parentChain
+                    || u.Group.ParentChain.StartsWith(parentChain + "/")));
             }
-            var count = countQuery.Count();
+            var count = query.Count();
             var list = query.OrderBy(e => e.Id).Skip((page - 1) * pageSize)
-                .Take(pageSize).ToList();
+                .Take(pageSize).Select(user => new
+                {
+                    user.Id, user.Email, user.Name, user.Phone, user.GroupId, groupName = user.Group!.Name,
+                    isAdmin = user.IsAdmin && user.Group != null && user.Group.ParentId == 0
+                }).ToList();
             return JSONResult.ResponseList(list, count);
         }
 
@@ -61,7 +67,7 @@ namespace AuthCenter.Controllers
         [Authorize(Roles = "admin")]
         public async Task<JSONResult> Get(string id)
         {
-            var user = await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == id);
+            var user = await Scope.Users(_authCenterDbContext).AsNoTracking().FirstOrDefaultAsync(u => u.Id == id);
             return user is null
                 ? JSONResult.ResponseError("无此用户")
                 : JSONResult.ResponseOk(UserProfileResponse.FromUser(user));
@@ -73,10 +79,10 @@ namespace AuthCenter.Controllers
         {
             if (string.IsNullOrWhiteSpace(request.Id) || string.IsNullOrWhiteSpace(request.Name))
                 return JSONResult.ResponseError("用户ID和姓名不能为空");
+            if (!await Scope.CanAssignAsync(_authCenterDbContext, request.GroupId))
+                return JSONResult.ResponseError("请选择有管理权限的群组");
             if (await _authCenterDbContext.User.AnyAsync(u => u.Id == request.Id))
-                return JSONResult.ResponseError("用户ID已存在，请使用更新接口");
-            if (request.GroupId is > 0 && !await _authCenterDbContext.Group.AnyAsync(g => g.Id == request.GroupId))
-                return JSONResult.ResponseError("无此群组");
+                return JSONResult.ResponseError("用户ID不可用");
 
             try
             {
@@ -103,8 +109,8 @@ namespace AuthCenter.Controllers
             if (file is null || file.Length == 0) return JSONResult.ResponseError("空Excel");
             if (file.Length > 10 * 1024 * 1024) return JSONResult.ResponseError("Excel不能超过10MB");
             int? targetGroupId = groupId > 0 ? groupId : null;
-            if (targetGroupId.HasValue && !await _authCenterDbContext.Group.AnyAsync(g => g.Id == targetGroupId))
-                return JSONResult.ResponseError("无此群组");
+            if (!await Scope.CanAssignAsync(_authCenterDbContext, targetGroupId))
+                return JSONResult.ResponseError("请选择有管理权限的群组");
 
             using var stream = file.OpenReadStream();
             using var workbook = new XSSFWorkbook(stream);
@@ -151,7 +157,14 @@ namespace AuthCenter.Controllers
             if (failures.Count != 0) return ImportValidationFailure(failures);
 
             var ids = rows.Select(row => row.Account.Id).ToArray();
-            var existingUsers = await _authCenterDbContext.User.Where(u => ids.Contains(u.Id)).ToDictionaryAsync(u => u.Id);
+            // Verify source ownership as well as the destination before staging any change in this batch.
+            var existingUsers = await Scope.Users(_authCenterDbContext).Where(u => ids.Contains(u.Id)).ToDictionaryAsync(u => u.Id);
+            if (!Scope.IsPlatform)
+            {
+                var newIds = ids.Except(existingUsers.Keys).ToArray();
+                if (newIds.Length > 0 && await _authCenterDbContext.User.AnyAsync(u => newIds.Contains(u.Id)))
+                    return JSONResult.ResponseError("导入包含不可用的用户ID，未写入任何用户");
+            }
             var importedUsers = new List<User>();
             var changedIds = new List<string>();
             foreach (var row in rows)
@@ -184,6 +197,9 @@ namespace AuthCenter.Controllers
             {
                 try
                 {
+                    // Parsing and hashing a large workbook may take time; its destination may have moved.
+                    if (!await Scope.CanAssignAsync(_authCenterDbContext, targetGroupId))
+                        return JSONResult.ResponseError("目标群组已变更，未写入任何用户");
                     sessions = await _authCenterDbContext.UserSessions.Where(s => changedIds.Contains(s.UserId)).AsNoTracking().ToListAsync();
                     await _authCenterDbContext.UserSessions.Where(s => changedIds.Contains(s.UserId)).ExecuteDeleteAsync();
                     await _authCenterDbContext.SaveChangesAsync();
@@ -217,11 +233,11 @@ namespace AuthCenter.Controllers
         {
             if (!AccountSecurity.CanUpdate(User, request.Id)) return JSONResult.ResponseError("无权修改");
             if (string.IsNullOrWhiteSpace(request.Name)) return JSONResult.ResponseError("姓名不能为空");
-            if (User.IsInRole("admin") && request.GroupIdProvided && request.GroupId is > 0
-                && !await _authCenterDbContext.Group.AnyAsync(g => g.Id == request.GroupId))
-                return JSONResult.ResponseError("无此群组");
+            var admin = User.IsInRole("admin");
+            if (admin && request.GroupIdProvided && !await Scope.CanAssignAsync(_authCenterDbContext, request.GroupId))
+                return JSONResult.ResponseError("请选择有管理权限的群组");
 
-            var user = await _authCenterDbContext.User.FirstOrDefaultAsync(u => u.Id == request.Id);
+            var user = await EditableUsers.FirstOrDefaultAsync(u => u.Id == request.Id);
             if (user is null) return JSONResult.ResponseError("无此用户");
             var changed = AccountSecurity.ApplyUpdate(user, request, User);
             List<UserSession> sessions = [];
@@ -421,13 +437,13 @@ namespace AuthCenter.Controllers
             List<UserSession> sessions;
             await using (var transaction = await _authCenterDbContext.Database.BeginTransactionAsync())
             {
+                var stamp = Guid.NewGuid().ToString("N");
+                var affected = await EditableUsers.Where(u => u.Id == request.UserId)
+                    .ExecuteUpdateAsync(setter => setter.SetProperty(u => u.SecurityStamp, stamp).SetProperty(u => u.UpdatedAt, DateTime.UtcNow));
+                if (affected != 1) return JSONResult.ResponseError("用户无效");
                 var deleted = await _authCenterDbContext.UserThirdpartInfos
                     .Where(binding => binding.ProviderName == request.ProviderName && binding.UserId == request.UserId).ExecuteDeleteAsync();
                 if (deleted != 1) return JSONResult.ResponseError("删除失败");
-                var stamp = Guid.NewGuid().ToString("N");
-                var affected = await _authCenterDbContext.User.Where(u => u.Id == request.UserId)
-                    .ExecuteUpdateAsync(setter => setter.SetProperty(u => u.SecurityStamp, stamp).SetProperty(u => u.UpdatedAt, DateTime.UtcNow));
-                if (affected != 1) return JSONResult.ResponseError("用户无效");
                 sessions = await _authCenterDbContext.UserSessions.Where(s => s.UserId == request.UserId).AsNoTracking().ToListAsync();
                 await _authCenterDbContext.UserSessions.Where(s => s.UserId == request.UserId).ExecuteDeleteAsync();
                 await transaction.CommitAsync();
@@ -448,7 +464,7 @@ namespace AuthCenter.Controllers
             {
                 // Lock the account row before deleting children. Enrollment/binding writers lock/check this same row.
                 var revokedStamp = Guid.NewGuid().ToString("N");
-                var locked = await _authCenterDbContext.User.Where(u => u.Id == id)
+                var locked = await Scope.Users(_authCenterDbContext).Where(u => u.Id == id)
                     .ExecuteUpdateAsync(setter => setter.SetProperty(u => u.SecurityStamp, revokedStamp));
                 if (locked != 1) return JSONResult.ResponseError("无此用户");
                 sessions = await _authCenterDbContext.UserSessions.Where(s => s.UserId == id).AsNoTracking().ToListAsync();
@@ -504,16 +520,8 @@ namespace AuthCenter.Controllers
                 return JSONResult.ResponseError("用户无效");
             }
             user.LoginApplication = (HttpContext.Items["user"] as User)?.LoginApplication ?? 0;
-            var inheritedRoles = new List<string>();
-            if (user.Group is not null)
-            {
-                var chain = user.Group.ParentChain;
-                var groupRoles = await _authCenterDbContext.Group.AsNoTracking()
-                    .Where(g => g.Id == user.GroupId || g.ParentChain != "" && (g.ParentChain == chain || chain.StartsWith(g.ParentChain + "/")))
-                    .Select(g => g.DefaultRoles).ToListAsync();
-                inheritedRoles.AddRange(groupRoles.SelectMany(roles => roles));
-            }
-            return JSONResult.ResponseOk(UserProfileResponse.FromUser(user, AccountSecurity.EffectiveRoles(user, inheritedRoles)));
+            var roles = await AccountSecurity.EffectiveRolesAsync(_authCenterDbContext, user);
+            return JSONResult.ResponseOk(UserProfileResponse.FromUser(user, roles));
         }
 
         [HttpGet("myThirdPartBind", Name = "GetMyThirdPartBind")]
@@ -567,7 +575,8 @@ namespace AuthCenter.Controllers
             return JSONResult.ResponseOk(new
             {
                 realName = user.Name,
-                roles = new List<string>() { user.IsAdmin ? "admin" : "user" },
+                roles = Scope.ConsoleRoles,
+                managementGroupId = Scope.ManagementGroupId,
                 userId = user.Id,
                 username = user.Name,
                 id = user.Id,
@@ -577,6 +586,7 @@ namespace AuthCenter.Controllers
         }
 
         [HttpGet("userinfo", Name = "token-userinfo")]
+        [EnableCors(OidcCorsPolicyProvider.UserInfo)]
         [Authorize(AuthenticationSchemes = BearerAuthorizationHandler.BearerSchemeName, Roles = "admin,user")]
         public IActionResult UserInfo()
         {

@@ -153,12 +153,19 @@ public sealed class FrontEndContractTests
         Assert.Contains("default_application_id IS NOT NULL", sql);
     }
 
-    [Fact]
-    public async Task Audit_total_and_page_use_the_same_login_session_filter()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Audit_total_and_page_use_the_same_login_session_filter(bool platform)
     {
         var capture = new QueryCapture();
         using var db = TestDb(capture);
-        var controller = new AuditLoggingController(db);
+        var controller = new AuditLoggingController(db)
+            { ControllerContext = new() { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() } };
+        controller.HttpContext.Items["user"] = new User
+        {
+            GroupId = 7, IsAdmin = true, Group = new Group { Id = 7, Name = platform ? "built-in" : "company" }
+        };
         var result = await controller.GetUserSessionList(2, 20);
         Assert.Equal(0, result.code);
         Assert.Equal(2, capture.Commands.Count);
@@ -167,6 +174,8 @@ public sealed class FrontEndContractTests
             Assert.Contains("user_sessions", sql);
             Assert.Contains("login_type", sql);
             Assert.DoesNotContain("FROM application", sql);
+            Assert.Equal(!platform, sql.Contains("WITH RECURSIVE managed"));
+            if (!platform) Assert.DoesNotContain("login_token", sql);
         });
         Assert.Contains("OFFSET", capture.Commands[1]);
         Assert.Contains("ORDER BY", capture.Commands[1]);

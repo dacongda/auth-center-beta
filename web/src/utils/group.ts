@@ -1,18 +1,33 @@
 import type { Group } from '@/types/models';
 
-/** 按 parentChain 汇总继承的默认角色（去重） */
-export function getRolesByParentChain(
-  groupTree: Group[],
-  parentChain: string,
-): string[] {
-  const names = parentChain ? parentChain.split('/') : [];
-  let roles: string[] = [];
-  groupTree
-    .filter((item) => names.includes(item.name ?? ''))
-    .forEach((item) => {
-      roles = [...roles, ...(item.defaultRoles ?? [])];
-    });
-  return [...new Set(roles)];
+import { RoleEnum } from '@/types/user';
+
+const reservedRoles = new Set<string>(Object.values(RoleEnum));
+
+export function isBusinessRole(role: string): boolean {
+  return Boolean(role?.trim()) && !reservedRoles.has(role.trim().toLowerCase());
+}
+
+export function businessRoles(roles?: string[]): string[] {
+  return [...new Set((roles ?? []).filter(isBusinessRole).map((role) => role.trim()))];
+}
+
+/** 从扁平树按 ID 回溯至根，避免同名群组或旧 parentChain、topId 干扰继承。 */
+export function getGroupPath(groups: Group[], groupId?: number | null): Group[] {
+  const byId = new Map(groups.map((group) => [group.id, group]));
+  const path: Group[] = [];
+  while (groupId) {
+    const group = byId.get(groupId);
+    if (!group) return []; // 孤儿或循环引用，不推断其归属
+    byId.delete(groupId);
+    path.push(group);
+    groupId = group.parentId;
+  }
+  return path.reverse();
+}
+
+export function getInheritedRoles(path: Group[]): string[] {
+  return businessRoles(path.flatMap((group) => group.defaultRoles ?? []));
 }
 
 export type FlatGroup = Omit<Group, 'children' | 'isLeaf'> & { hasChildren: boolean };

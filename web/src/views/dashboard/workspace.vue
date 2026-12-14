@@ -18,7 +18,7 @@ import AppPage from '@/components/AppPage.vue';
 import { t } from '@/locales';
 import { usePreferencesStore } from '@/stores/preferences';
 import { useUserStore } from '@/stores/user';
-import { getFlatGroupTree } from '@/utils/group';
+import { businessRoles, getFlatGroupTree } from '@/utils/group';
 
 /**
  * 工作台：登录后的落地页。
@@ -52,9 +52,10 @@ const heroTitle = computed(() =>
   }),
 );
 
-const roleLabel = computed(() =>
-  userStore.isAdmin ? t('dashboard.role.admin') : t('dashboard.role.user'),
-);
+const roleLabel = computed(() => {
+  if (userStore.isPlatformAdmin) return t('dashboard.role.platformAdmin');
+  return userStore.isAdmin ? t('dashboard.role.admin') : t('dashboard.role.user');
+});
 
 const applicationName = computed(
   () => userStore.userInfo?.loginApplication?.displayName || t('dashboard.currentApplication'),
@@ -169,9 +170,11 @@ const quickLinks = computed(() => {
     links.push(
       { icon: 'users', label: t('menu.users'), to: '/management/user' },
       { icon: 'apps', label: t('menu.applications'), to: '/auth-safe/application' },
-      { icon: 'provider', label: t('menu.providers'), to: '/auth-safe/provider' },
       { icon: 'audit', label: t('menu.auditing'), to: '/auditing-logging/logging' },
     );
+  }
+  if (userStore.isPlatformAdmin) {
+    links.push({ icon: 'provider', label: t('menu.providers'), to: '/auth-safe/provider' });
   }
   return links;
 });
@@ -188,7 +191,7 @@ function methodLabel(method?: string): string {
 }
 
 /** 角色名列表按当前语言的分隔符拼接 */
-const roleText = computed(() => userStore.userRoles.join(t('dashboard.listSeparator')) || '-');
+const roleText = computed(() => businessRoles(profile.value?.roles).join(t('dashboard.listSeparator')) || '-');
 
 function formatTime(value?: string): string {
   if (!value) return '-';

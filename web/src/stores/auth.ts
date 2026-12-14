@@ -85,11 +85,6 @@ export const useAuthStore = defineStore('auth', () => {
     { flush: 'sync' },
   );
 
-  function applyLayoutByRole(roles?: string[]) {
-    const preferences = usePreferencesStore();
-    preferences.setLayout(roles?.includes('admin') ? 'sidebar-nav' : 'header-nav');
-  }
-
   /** 读取群组 + 默认应用，并应用登录页品牌（登录 / 注册 / 找回密码共用） */
   async function loadGroupApplication(
     groupName?: string,
@@ -281,7 +276,7 @@ export const useAuthStore = defineStore('auth', () => {
     const userStore = useUserStore();
     const userInfo = await getUserInfoApi();
     userStore.setUserInfo(userInfo);
-    applyLayoutByRole(userInfo.roles);
+    usePreferencesStore().setLayout(userStore.isAdmin ? 'sidebar-nav' : 'header-nav');
     updateAppTheme(branding ?? userInfo.loginApplication);
     return userInfo;
   }

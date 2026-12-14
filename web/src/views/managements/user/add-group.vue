@@ -32,6 +32,7 @@ import {
 import AppPage from '@/components/AppPage.vue';
 import { useZodForm } from '@/composables/use-zod-form';
 import { t } from '@/locales';
+import { businessRoles, isBusinessRole } from '@/utils/group';
 
 import { toGroupTreeOptions } from './group-tree';
 
@@ -63,7 +64,7 @@ const schema = () =>
   z.object({
     allowBulkSshKeys: z.boolean(),
     defaultApplicationId: z.number().nullable(),
-    defaultRoles: z.array(z.string()),
+    defaultRoles: z.array(z.string()).refine((roles) => roles.every(isBusinessRole), t('users.validation.businessRole')),
     disableSignup: z.boolean(),
     // 后端 Group.DisplayName 是 [Required] 且不允许空串，留空会被模型校验直接拒绝
     displayName: z.string().trim().min(1, t('groups.validation.displayNameRequired')),
@@ -95,7 +96,7 @@ function toFormValues(group: Group): GroupFormValues {
   return {
     allowBulkSshKeys: group.allowBulkSshKeys ?? false,
     defaultApplicationId: group.defaultApplicationId ?? null,
-    defaultRoles: group.defaultRoles ?? [],
+    defaultRoles: businessRoles(group.defaultRoles),
     disableSignup: Boolean(group.disableSignup),
     displayName: group.displayName ?? '',
     name: group.name,
@@ -105,11 +106,6 @@ function toFormValues(group: Group): GroupFormValues {
 
 const form = useZodForm(schema, createEmptyValues());
 
-const roleOptions = computed<SelectOption[]>(() => [
-  { label: t('groups.role.admin'), value: 'admin' },
-  { label: t('groups.role.user'), value: 'user' },
-]);
-
 const groupTree = ref<TreeOption[]>([]);
 const applicationOptions = ref<SelectOption[]>([]);
 const loading = ref(false);
@@ -118,9 +114,7 @@ const saving = ref(false);
 async function loadGroupTree(): Promise<void> {
   try {
     const groups = await getGroupTreeApi();
-    groupTree.value = [
-      { children: toGroupTreeOptions(groups ?? []), id: 0, name: 'root' },
-    ];
+    groupTree.value = toGroupTreeOptions(groups ?? [], true);
   } catch {
     // 请求失败时保留虚拟 root；错误提示由请求层弹出。
     groupTree.value = [{ id: 0, name: 'root' }];
@@ -163,7 +157,7 @@ async function handleSubmit(): Promise<void> {
     const payload = {
       allowBulkSshKeys: values.allowBulkSshKeys,
       defaultApplicationId: values.defaultApplicationId,
-      defaultRoles: values.defaultRoles,
+      defaultRoles: businessRoles(values.defaultRoles),
       disableSignup: values.disableSignup,
       displayName: values.displayName.trim(),
       name: values.name.trim(),
@@ -253,14 +247,18 @@ watch(groupId, () => {
             <NSwitch v-model:value="form.model.allowBulkSshKeys" :aria-label="t('groups.form.allowBulkSshKeys')" />
           </NFormItem>
 
-          <NFormItem :label="t('groups.form.defaultRoles')">
+          <NFormItem
+            :label="t('groups.form.defaultRoles')"
+            :feedback="form.feedback('defaultRoles') ?? t('users.form.rolesHint')"
+            :validation-status="form.status('defaultRoles')"
+          >
             <NSelect
               v-model:value="form.model.defaultRoles"
-              :options="roleOptions"
               filterable
               multiple
-              :placeholder="t('ui.placeholderSelect')"
+              :placeholder="t('users.form.rolesPlaceholder')"
               tag
+              @update:value="() => form.clearError('defaultRoles')"
             />
           </NFormItem>
 

@@ -3,9 +3,12 @@ import type { Group } from '@/types/models';
 
 import { http } from './client';
 
-/** 群组树 */
-export function getGroupTreeApi() {
-  return http.get<Group[]>('/group/getGroupTree');
+/** 后端按权限裁剪群组树；管理表单只使用当前组织的根及其下级。 */
+export async function getGroupTreeApi(managementGroupId?: number | null) {
+  const groups = (await http.get<Group[]>('/group/getGroupTree')) ?? [];
+  return managementGroupId == null
+    ? groups
+    : groups.filter((group) => group.id === managementGroupId && !group.parentId);
 }
 
 /** 扁平化群组列表 */

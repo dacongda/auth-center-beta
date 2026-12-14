@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { DataTableColumns } from 'naive-ui';
 
-import type { UserSession } from '@/types/models';
+import type { AuditSession } from '@/api';
 
 import { computed, h } from 'vue';
 
@@ -12,24 +12,26 @@ import AppPage from '@/components/AppPage.vue';
 import AppTable from '@/components/AppTable.vue';
 import { useTable } from '@/composables/use-table';
 import { t } from '@/locales';
+import { useUserStore } from '@/stores/user';
 
-/** 审计日志：全平台登录会话，可强制撤销 */
+/** 审计范围由服务端限定，只有平台管理员可以撤销会话。 */
 const message = useMessage();
+const userStore = useUserStore();
 
 const { data, loading, pagination, reload, query, handleSorter } =
-  useTable<UserSession>({
+  useTable<AuditSession>({
     fetcher: (params) => getUserSessionListApi(params),
   });
 
-async function revoke(row: UserSession) {
+async function revoke(row: AuditSession) {
+  if (!userStore.isPlatformAdmin || !row.sessionId) return;
   await revokeTokenApi({ sessionId: row.sessionId });
   message.success(t('sessions.message.revokeSuccess'));
   await reload();
 }
 
 // 列名与单元格文案含译文，必须用 computed 才能跟随语言切换
-const columns = computed<DataTableColumns<UserSession>>(() => [
-  { ellipsis: { tooltip: true }, key: 'sessionId', minWidth: 220, title: 'Id' },
+const auditColumns = computed<DataTableColumns<AuditSession>>(() => [
   { key: 'userId', minWidth: 160, title: t('sessions.columns.userId') },
   { key: 'loginType', title: t('sessions.columns.loginType'), width: 110 },
   { key: 'loginMethod', title: t('sessions.columns.loginMethod'), width: 110 },
@@ -40,6 +42,11 @@ const columns = computed<DataTableColumns<UserSession>>(() => [
   },
   { key: 'loginIp', minWidth: 150, title: t('sessions.columns.loginIp') },
   { key: 'loginVia', minWidth: 120, title: t('sessions.columns.loginVia') },
+]);
+
+const columns = computed<DataTableColumns<AuditSession>>(() => userStore.isPlatformAdmin ? [
+  { ellipsis: { tooltip: true }, key: 'sessionId', minWidth: 220, title: 'Id' },
+  ...auditColumns.value,
   {
     fixed: 'right',
     key: 'action',
@@ -64,7 +71,7 @@ const columns = computed<DataTableColumns<UserSession>>(() => [
     titleAlign: 'center',
     width: 100,
   },
-]);
+] : auditColumns.value);
 </script>
 
 <template>

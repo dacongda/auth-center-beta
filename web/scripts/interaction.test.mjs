@@ -41,11 +41,13 @@ async function fixture(t) {
   const optionalList = items => url => url.searchParams.has('page') ? list(items) : items;
   const api = {
     'group/getgroupwithapplication': url => ({ ...groups[0], name: url.searchParams.get('groupName') ?? groups[0].name, defaultApplication: app }),
-    'group/getgrouptree': groups, 'user/info': user, 'user/myinfo': user, 'user/list': list([user]),
+    'group/getgrouptree': groups, 'user/info': { ...user, roles: ['admin', 'platform-admin'] },
+    'user/myinfo': user, 'user/list': list([user]),
     'auditlogging/getmysessionlist': sessions, 'auditlogging/getusersessionlist': list(sessions),
     'fido2/getusercredentials': [], 'fido2/getassertionoptions': { options: { challenge: 'AQID' }, optionId: 'fixture' },
     'fido2/createassertion': { webAuthLoginId: 'fixture' }, 'auth/login': { accessToken: 'fixture' },
     'application/list': list([app]), application: app, provider: {},
+    'application/options': { certs: [{ id: 1, name: 'Demo', cryptoAlgorithm: 'RS' }], providers: [] },
     'provider/list': optionalList([{ id: 4, type: 'Auth', subType: 'OIDC', name: 'demo' }]),
     'cert/list': optionalList([{ id: 1, name: 'Demo', cryptoAlgorithm: 'RS', priviteKey: 'not-exported' }]),
   };
@@ -92,6 +94,187 @@ async function fixture(t) {
   };
   return { page, api, app, calls, go, login, usePasskey, button, capture };
 }
+
+function organization(api) {
+  Object.assign(api['user/info'], { roles: ['admin'], managementGroupId: 7 });
+  api['group/getgrouptree'] = [{
+    id: 7, parentId: 0, name: 'team', parentChain: 'team', defaultRoles: [' reports ', ' ADMIN ', 'User'],
+    children: [{ id: 8, parentId: 7, name: 'ops', parentChain: 'team/ops', defaultRoles: ['reports', 'audit', 'platform-admin'] }],
+  }];
+  Object.assign(api['user/myinfo'], { groupId: 7, isAdmin: true });
+  api.application.groupIds = [7];
+}
+
+test('Organization admins see users, applications and audit logs but not platform settings', async t => {
+  const { api, page, login, go, calls, button } = await fixture(t);
+  organization(api);
+  await login('/workspace');
+  await page.locator('.wk__hero').getByText('组织管理员').waitFor();
+  const sidebar = page.locator('.app-sidebar');
+  await sidebar.getByText('管理', { exact: true }).click();
+  await sidebar.getByText('认证安全', { exact: true }).click();
+  await sidebar.getByText('应用列表', { exact: true }).waitFor();
+  for (const area of [sidebar, page.locator('.wk__links')]) {
+    const text = await area.innerText();
+    assert.match(text, /用户列表/);
+    assert.match(text, /应用列表/);
+    assert.match(text, /审计日志/);
+    assert.doesNotMatch(text, /群组列表|证书列表|身份提供者/);
+  }
+  await button('用户列表').click();
+  const tree = page.locator('.user-page__tree');
+  await tree.getByText('ops', { exact: true }).waitFor();
+  assert.doesNotMatch(await tree.innerText(), /root/);
+  assert.equal(await button('添加群组').count(), 0);
+  await tree.getByText('team', { exact: true }).click({ button: 'right' });
+  assert.equal(await page.getByText('添加子群组', { exact: true }).count(), 0);
+  await button('导入用户').click();
+  await page.locator('.user-import .n-select').getByText('team', { exact: true }).waitFor();
+  for (const path of [
+    '/management/group', '/management/add-group', '/management/edit-group/7',
+    '/auth-safe/cert', '/auth-safe/add-cert', '/auth-safe/edit-cert/1',
+    '/auth-safe/provider', '/auth-safe/add-provider', '/auth-safe/edit-provider/4',
+  ]) {
+    await go(path);
+    assert.equal(new URL(page.url()).pathname, '/403', path);
+  }
+  assert.ok(!calls.some(c => /^(cert|provider)\/|^group$|getusersessionlist/.test(c.key)));
+});
+
+test('Organization audits are read-only; admins can still revoke their own sessions in account settings', async t => {
+  const { api, login, page, go, button, capture, calls } = await fixture(t);
+  organization(api);
+  const row = { id: 'audit-row', userId: 'member', loginIp: '192.0.2.7', loginType: 'login', loginMethod: 'Password' };
+  api['auditlogging/getusersessionlist'] = { items: [row], total: 1 };
+  await login('/workspace');
+  await button('审计日志').click();
+  await page.waitForURL(origin + '/auditing-logging/logging');
+  const table = page.locator('.app-table');
+  await table.getByText('member', { exact: true }).waitFor();
+  assert.match(await table.innerText(), /192\.0\.2\.7/);
+  assert.equal(await table.getByText('Id', { exact: true }).count(), 0);
+  assert.equal(await button('撤销').count(), 0);
+  // Even an unexpected server field must not enable a privileged column or action.
+  Object.assign(row, { userId: 'refreshed', sessionId: 'sensitive', loginToken: 'sensitive' });
+  await button('刷新当前页').click();
+  await table.getByText('refreshed', { exact: true }).waitFor();
+  assert.doesNotMatch(await table.innerText(), /操作|撤销|audit-row|sensitive/);
+  const [file] = await Promise.all([page.waitForEvent('download'), button('导出当前页 CSV').click()]);
+  assert.doesNotMatch(await readFile(await file.path(), 'utf8'), /audit-row|sensitive/);
+  assert.ok(!calls.some(c => c.key === 'auth/revoketoken'));
+  await go('/account/editAccount/SessionManagement');
+  api['auth/revoketoken'] = {};
+  await button('撤销').click();
+  const body = await capture('auth/revoketoken', () => button('确认').click());
+  assert.equal(body.sessionId, api['auditlogging/getmysessionlist'][0].sessionId);
+});
+
+test('Platform admins can revoke another user’s session from the audit table', async t => {
+  const { api, login, page, button, capture } = await fixture(t);
+  const row = { userId: 'member', sessionId: 'platform-target', loginIp: '192.0.2.7' };
+  api['auditlogging/getusersessionlist'] = { items: [row], total: 1 };
+  api['auth/revoketoken'] = {};
+  await login('/auditing-logging/logging');
+  await page.locator('.app-table').getByText(row.sessionId, { exact: true }).waitFor();
+  await button('撤销').click();
+  const body = await capture('auth/revoketoken', () => button('确认').click());
+  assert.equal(body.sessionId, row.sessionId);
+});
+
+test('Organization user forms default to the real root and save only personal business roles', async t => {
+  const { api, login, page, go, button, capture, calls } = await fixture(t);
+  organization(api);
+  api['group/getgrouptree'].push({ id: 9, parentId: 0, name: 'other-organization' });
+  api.user = { id: 'member', name: 'Member', groupId: 8, roles: ['admin', ' platform-ADMIN ', 'personal'] };
+  await login('/management/add-user');
+  const picker = page.locator('.n-tree-select');
+  await picker.getByText('team', { exact: true }).waitFor();
+  await picker.click();
+  assert.doesNotMatch(await page.locator('.n-tree-select-menu').innerText(), /root|other-organization/);
+  await go('/management/edit-user/member');
+  await picker.getByText('ops', { exact: true }).waitFor();
+  const inherited = page.locator('.n-form-item').filter({ hasText: '继承角色' });
+  assert.deepEqual(await inherited.locator('.n-tag__content').allTextContents(), ['reports', 'audit']);
+  await page.getByText(/仅直属顶级群组/).waitFor();
+  await page.locator('.n-form .n-switch').first().click();
+  const body = await capture('user', () => button('提交').click());
+  assert.equal(body.groupId, 8);
+  assert.equal(body.isAdmin, true);
+  assert.deepEqual(body.roles, ['personal']);
+  await page.waitForURL(origin + '/management/user');
+  api.user.groupId = null;
+  await go('/management/edit-user/member');
+  await button('提交').click();
+  await page.getByText('请选择本组织内的群组').waitFor();
+  assert.equal(calls.filter(c => c.method === 'PUT').length, 1);
+});
+
+test('Organization application forms use safe options and require at least one local group', async t => {
+  const { api, login, page, go, button, capture, calls } = await fixture(t);
+  organization(api);
+  await login('/auth-safe/application');
+  await button('添加应用').click();
+  const picker = page.locator('.n-tree-select');
+  await picker.getByText('team', { exact: true }).waitFor();
+  await page.locator('.n-form input:visible').first().fill('Demo');
+  await picker.click();
+  const menu = page.locator('.n-tree-select-menu');
+  await menu.getByText('team', { exact: true }).click();
+  await button('提交').click();
+  await page.getByText(/请至少选择一个群组/).waitFor();
+  assert.ok(!calls.some(c => c.key === 'application' && c.method === 'POST'));
+  await picker.click();
+  await menu.getByText('ops', { exact: true }).click();
+  const body = await capture('application', () => button('提交').click());
+  assert.deepEqual(body.groupIds, [8]);
+  assert.equal(body.certId, 1);
+  await page.waitForURL(origin + '/auth-safe/application');
+  api.application.groupIds = [7, 99]; // stale detail includes a group no longer in this organization
+  await go('/auth-safe/edit-application/1');
+  await picker.getByText('team', { exact: true }).waitFor();
+  await button('提交').click();
+  await page.getByText(/请至少选择一个群组/).waitFor();
+  assert.ok(!calls.some(c => c.key === 'application' && c.method === 'PUT'));
+  assert.equal(calls.filter(c => c.key === 'application/options').length, 2);
+  assert.ok(!calls.some(c => /^(cert|provider)\//.test(c.key)));
+});
+
+test('Non-root users cannot gain management access via profile flags or business roles', async t => {
+  const { api, login, page, go, calls } = await fixture(t);
+  api['user/info'].roles = ['user'];
+  Object.assign(api['user/myinfo'], { groupId: 2, isAdmin: true, personalRoles: ['personal'], roles: ['admin', 'personal', 'reports'] });
+  const [root] = api['group/getgrouptree'];
+  root.defaultRoles = ['reports', 'user'];
+  root.children[0].parentChain = 'stale/child';
+  api['group/getgrouptree'].push({ id: 3, name: 'child', defaultRoles: ['other-organization'] });
+  await login('/account/editAccount/BasicInfo');
+  assert.equal(await page.locator('.n-form .n-switch').getAttribute('aria-checked'), 'false');
+  assert.deepEqual(await page.locator('.n-form .n-tag__content').allTextContents(), ['personal', 'reports']);
+  await go('/workspace');
+  assert.doesNotMatch(await page.locator('.wk__links').innerText(), /用户列表|应用列表|审计日志/);
+  for (const path of ['/management/user', '/auth-safe/add-application', '/auditing-logging/logging']) {
+    await go(path);
+    assert.equal(new URL(page.url()).pathname, '/403');
+  }
+  api['user/info'].roles = ['admin']; // without a valid scope, fail closed
+  await go('/management/user');
+  assert.equal(new URL(page.url()).pathname, '/403');
+  assert.ok(!calls.some(c => ['user/list', 'application/options', 'auditlogging/getusersessionlist'].includes(c.key)));
+});
+
+test('Platform admins cannot enter reserved names as personal or default business roles', async t => {
+  const { login, page, go, button, calls } = await fixture(t);
+  for (const [open, path, name] of [[login, '/management/add-group', ' Platform-ADMIN '], [go, '/management/add-user', 'AdMiN']]) {
+    await open(path);
+    await page.locator('.n-form-item').filter({ hasText: '业务角色不授予' }).locator('.n-select').click();
+    await page.keyboard.type(name);
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Escape');
+    await button('提交').click();
+    await page.getByText(/角色名不能为空/).waitFor();
+  }
+  assert.ok(!calls.some(c => ['user', 'group'].includes(c.key)));
+});
 
 test('Passkey device selection restores the original page, including query and hash', async t => {
   const { login, calls, go, page } = await fixture(t);
@@ -266,10 +449,60 @@ test('SMTP defaults are not submitted as captcha, storage or OIDC settings', asy
   }
 });
 
+test('The application editor displays the saved signing certificate before opening the selector', async t => {
+  const { api, app, login, page } = await fixture(t);
+  app.certId = 2;
+  api['application/options'].certs.push({ id: 2, name: 'zdlab-cert', cryptoAlgorithm: 'RS' });
+  await login('/auth-safe/edit-application/1');
+  await page.getByText('认证信息', { exact: true }).click();
+  await page.locator('.n-select .cert-option').filter({ hasText: 'zdlab-cert' }).waitFor();
+});
+
+test('Exact callback text and root wildcards survive saving; empty rows are dropped', async t => {
+  const { app, login, page, button, capture } = await fixture(t);
+  const callbacks = [
+    'https://App.example.test:443/callback?next=%2Ffiles&name=a%20b', 'http://example.com/*',
+    'https://app.example.test:8443/*', 'http://[::1]:3000/callback', 'https://例子.test/callback',
+  ];
+  const mapping = { issuer: 'urn:fixture', redirectUrl: 'https://sso.example.test/acs?app=demo' };
+  app.redirectUrls = ['', ...callbacks, '  '];
+  app.samlRedirects = [{ issuer: ' ', redirectUrl: '' }, mapping];
+  await login('/auth-safe/edit-application/1');
+  await page.getByText('认证信息', { exact: true }).click();
+  await page.getByText(/精确.*跨域.*无需通配符.*信任整站/).waitFor();
+  const body = await capture('application', () => button('提交').click());
+  assert.deepEqual(body.redirectUrls, callbacks);
+  assert.deepEqual(body.samlRedirects, [mapping]);
+});
+
+test('Reject unsafe callbacks, non-root wildcards and wildcard SAML mappings before saving', async t => {
+  const { app, login, page, button, calls } = await fixture(t);
+  const invalid = [
+    '/relative', 'ftp://app.test/cb', 'https:///app.test/*', 'https://*.app.test/*', 'https://user:pass@app.test/cb',
+    'https://@app.test/*', 'https://%61pp.test/*', 'https://[fe80::1%25eth0]/*', 'https://app.test:/*',
+    'https://app.test:0/*', 'https://app.test:65536/*', 'https://app.test/cb#', 'https://app.test\\cb',
+    ' https://app.test/cb', 'https://app.test/c\u0001b', 'https://app.test/path/../*', 'https://app.test/login/*',
+    'https://app.test/*?', 'https://app.test/*?x=1', 'https://app.test/**', 'https://app.test/cb?x=*',
+  ];
+  app.redirectUrls = invalid;
+  app.samlRedirects = [{ issuer: 'urn:fixture', redirectUrl: 'https://app.test/*' }];
+  await login('/auth-safe/edit-application/1');
+  await page.getByText('认证信息', { exact: true }).click();
+  const fields = page.locator('.n-form-item').filter({ has: page.getByText('重定向地址', { exact: true }) }).locator('input');
+  for (const index of invalid.keys()) {
+    await button('提交').press('Enter');
+    await page.getByText(new RegExp(`第 ${index + 1} 行重定向地址无效`)).waitFor();
+    await fields.nth(index).fill('');
+  }
+  await button('提交').press('Enter');
+  await page.getByText(/第 1 行 SAML 重定向目标无效/).waitFor();
+  assert.ok(!calls.some(c => c.key === 'application' && c.method === 'PUT'));
+});
+
 test('Cloud captcha saves without a rule; appearance survives clearing browser storage', async t => {
   const { api, app, login, button, page, capture, go, calls } = await fixture(t);
   const provider = { id: 4, name: 'cloud', type: 'Captcha', subType: 'Cloudflare' };
-  api['provider/list'] = [provider];
+  api['application/options'].providers = [provider];
   app.providerItems = [{ providerId: 4, type: 'Captcha', rule: [] }];
   await login('/auth-safe/edit-application/1');
   const logo = page.locator('.n-form-item').filter({ has: page.getByText('Logo图', { exact: true }) }).locator('input');

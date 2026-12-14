@@ -8,11 +8,14 @@ export interface UserInfo {
   realName: string;
   avatar?: null | string;
   roles: string[];
+  /** 仅组织管理员有管理范围，值为其直属顶级群组 ID。 */
+  managementGroupId?: number | null;
   loginApplication?: ApplicationDetail | null;
 }
 
-/** 角色常量 */
+/** 系统角色，不可作为个人或群组的业务角色。 */
 export const RoleEnum = {
   ADMIN: 'admin',
+  PLATFORM_ADMIN: 'platform-admin',
   USER: 'user',
 } as const;

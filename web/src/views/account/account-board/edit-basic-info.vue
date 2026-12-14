@@ -27,6 +27,7 @@ import 'vue-cropper/dist/index.css';
 import { updateUserApi, updateUserAvatarApi } from '@/api';
 import { t } from '@/locales';
 import { useUserStore } from '@/stores/user';
+import { businessRoles } from '@/utils/group';
 
 defineOptions({ name: 'EditBasicInfo' });
 
@@ -177,7 +178,7 @@ async function handleSave() {
       </NFormItem>
 
       <NFormItem :label="t('account.basicInfo.admin')">
-        <NSwitch :value="Boolean(userInfo.isAdmin)" disabled />
+        <NSwitch :value="userStore.isAdmin" disabled />
       </NFormItem>
 
       <NFormItem :label="t('account.basicInfo.group')">
@@ -186,7 +187,7 @@ async function handleSave() {
 
       <NFormItem :label="t('account.basicInfo.roles')">
         <NTag
-          v-for="(role, idx) in userInfo.roles ?? []"
+          v-for="(role, idx) in businessRoles(userInfo.personalRoles)"
           :key="idx"
           :bordered="false"
           type="info"

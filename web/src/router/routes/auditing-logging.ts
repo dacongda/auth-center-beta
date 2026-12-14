@@ -1,6 +1,6 @@
 import type { RouteRecordRaw } from 'vue-router';
 
-/** 审计日志（仅管理员） */
+/** 审计日志（组织管理员只读本组织） */
 const auditingLoggingRoutes: RouteRecordRaw[] = [
   {
     meta: {

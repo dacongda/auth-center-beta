@@ -14,6 +14,7 @@ export interface User extends Omit<BaseModel, 'id'> {
   name: string;
   avatar?: string | null;
   roles?: string[];
+  personalRoles?: string[];
   isAdmin?: boolean;
   groupId?: number | null;
   group?: Group | null;

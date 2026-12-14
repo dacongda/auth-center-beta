@@ -6,7 +6,7 @@ export default {
       group: '归属群组',
       loginApplication: '登录应用',
       name: '姓名',
-      role: '角色',
+      role: '业务角色',
       userId: '用户 ID',
       username: '用户名',
     },
@@ -30,7 +30,8 @@ export default {
       thirdParty: '第三方',
     },
     role: {
-      admin: '管理员',
+      admin: '组织管理员',
+      platformAdmin: '平台管理员',
       user: '普通用户',
     },
     sections: {

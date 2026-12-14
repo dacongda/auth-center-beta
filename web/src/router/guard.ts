@@ -75,7 +75,8 @@ export function setupRouterGuard(router: Router): void {
       }
     }
 
-    if (!userStore.hasRole(to.meta?.authority)) {
+    // 与菜单一样逐级检查，不让子路由的 meta 覆盖父级限制。
+    if (to.matched.some(({ meta }) => !userStore.hasRole(meta.authority))) {
       return { name: 'Forbidden', replace: true };
     }
 

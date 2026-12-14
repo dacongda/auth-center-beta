@@ -1,5 +1,6 @@
 using AuthCenter.Data;
 using AuthCenter.Models;
+using AuthCenter.Services;
 using AuthCenter.Utils;
 using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
@@ -30,7 +31,7 @@ public class CasController(AuthCenterDbContext authCenterDbContext, IDistributed
         var service = Request.Query["service"].ToString();
         var ticket = await ConsumeTicketAsync(ticketId, false);
         if (ticket is null || !CasTicketRules.ValidateBinding(ticket, ticketId, clientId, groupName, service)
-            || await GetApplicationAsync(clientId, service) is null || await GetTicketUserAsync(ticket) is null)
+            || await GetApplicationAsync(clientId, service) is not { } application || await GetTicketUserAsync(ticket, application) is null)
             return "no\n";
         return $"yes\n{ticket.CasToken.AuthenticationSuccess!.User}\n";
     }
@@ -51,7 +52,7 @@ public class CasController(AuthCenterDbContext authCenterDbContext, IDistributed
             return Failure("INVALID_SERVICE", "Ticket is not valid for this client, group or service");
 
         var application = await GetApplicationAsync(clientId, service);
-        if (application is null || await GetTicketUserAsync(ticket) is null)
+        if (application is null || await GetTicketUserAsync(ticket, application) is null)
             return Failure("INVALID_TICKET", "Ticket authorization is no longer valid");
 
         // The IOU must only be returned when the callback actually succeeded.
@@ -130,7 +131,7 @@ public class CasController(AuthCenterDbContext authCenterDbContext, IDistributed
         var application = await GetApplicationAsync(clientId, targetService);
         var source = new CasServiceTicket(grant.Ticket, grant.ClientId, grant.GroupName, grant.Service,
             grant.SecurityStamp, grant.CasToken);
-        if (application is null || await GetTicketUserAsync(source) is null)
+        if (application is null || await GetTicketUserAsync(source, application) is null)
             return ProxyFailure("UNAUTHORIZED_SERVICE", "Proxy grant or target service is not authorized");
 
         // PGT is a reusable grant until its expiry; ST and PT, unlike PGT, are single-use tickets.
@@ -170,16 +171,29 @@ public class CasController(AuthCenterDbContext authCenterDbContext, IDistributed
         var application = await _authCenterDbContext.Application.Include(a => a.Cert)
             .AsNoTracking().FirstOrDefaultAsync(a => a.ClientId == clientId);
         return application is not null && application.AccessExpiredSecond > 0
-            && application.RedirectUrls?.Contains(service, StringComparer.Ordinal) == true ? application : null;
+            && RedirectUriPolicy.IsAllowed(service, application.RedirectUrls) ? application : null;
     }
 
-    private async Task<User?> GetTicketUserAsync(CasServiceTicket ticket)
+    private async Task<User?> GetTicketUserAsync(CasServiceTicket ticket, Application application)
     {
         var subject = ticket.CasToken.AuthenticationSuccess?.User;
         if (string.IsNullOrEmpty(subject) || string.IsNullOrEmpty(ticket.SecurityStamp)) return null;
         var user = await _authCenterDbContext.User.Include(u => u.Group).AsNoTracking()
             .FirstOrDefaultAsync(u => u.Id == subject);
-        return user is not null && !user.IsForbidden && user.SecurityStamp == ticket.SecurityStamp ? user : null;
+        if (user is null || !AccountSecurity.IsCurrent(user, ticket.SecurityStamp)
+            || !LoginApplicationRoute.AllowsUser(application, user)) return null;
+        var rootId = GroupHierarchy.RootId(user);
+        if (!await _authCenterDbContext.Group.AnyAsync(g => g.Id == rootId && g.Name == ticket.GroupName && g.ParentId == 0))
+            return null;
+        // A reusable proxy grant can outlive changes to the group's default roles.
+        user.Roles = await AccountSecurity.EffectiveRolesAsync(_authCenterDbContext, user);
+        if (ticket.CasToken.AuthenticationSuccess?.CasAttributes is { } attributes)
+        {
+            attributes.UserAttributes = user.GetMaskedUser();
+            attributes.UserAttributes.IsAdmin = ManagementScope.For(user).IsAdmin;
+            attributes.MemberOf = user.Group!.ParentChain.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        }
+        return user;
     }
 
     private ContentResult Failure(string code, string message) => CasResult.GetFailResponse(code, message, ResponseFormat);
@@ -206,9 +220,8 @@ public class CasController(AuthCenterDbContext authCenterDbContext, IDistributed
         var ticket = await ConsumeTicketAsync(ticketId, false);
         if (ticket is null || !CasTicketRules.ValidateBinding(ticket, ticketId, clientId, groupName, target ?? string.Empty))
             return Failure("INVALID_TICKET", "Ticket not recognized for this target");
-        var user = await GetTicketUserAsync(ticket);
         var application = await GetApplicationAsync(clientId, target ?? string.Empty);
-        if (user is null || application?.Cert is null)
+        if (application?.Cert is null || await GetTicketUserAsync(ticket, application) is not { } user)
             return Failure("INVALID_TICKET", "Ticket authorization is no longer valid");
 
         var samlResponse = SamlUtil.GetRawSAMLResponse(user, application, RequestUrl, RequestUrl,

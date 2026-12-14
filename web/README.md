@@ -51,7 +51,7 @@ pnpm test:flows # 在上述生产构建上运行浏览器交互回归测试
 - 后端响应统一为 `{ code, data, message }`，`code === 0` 为成功；`lib` 层直接返回 `data`。
 - 登录态：`Authorization: <accessToken>`（不带 Bearer 前缀），token 存 localStorage（key 带 `VITE_APP_NAMESPACE` 前缀）。
 - 后端**没有** refresh token 接口，因此不做静默续期：401 → 清空登录态并跳登录页（带 `redirect`）。
-- 菜单**不来自后端**：`/api/menu/all` 只有 mock 实现，后端无 MenuController；权限由 `meta.authority`（当前仅 `admin`）在路由守卫中判定，菜单由静态路由表推导。
+- 菜单由静态路由表推导，路由守卫逐层检查 `meta.authority`。`/api/user/info` 下发平台管理员 `admin` + `platform-admin`、组织管理员 `admin` + `managementGroupId` 或普通用户 `user`。后端独立校验资源范围，个人和群组业务角色不参与管理授权。
 
 部署：本工程独立构建，**不修改** AuthCenter 的 `build.sh` / `Dockerfile` / `wwwroot`。产物 `web/dist` 由静态服务器托管，并把未知路径回退到 `index.html`（history 模式）。
 
@@ -205,10 +205,10 @@ const columns: DataTableColumns<User> = [
 | --- | --- | --- |
 | 认证 | 登录（密码/验证码/通行密钥/第三方）、注册、找回密码、重置确认、MFA 二次验证、OAuth 授权确认、第三方回跳、登出 | 单点登录时按应用许可自动选中唯一组织，或让用户在多个组织中选择 |
 | 账户中心 | 基础信息、密码与安全（MFA/通行密钥）、第三方登录、会话管理、SSH 公钥 | 由右上角用户菜单进入，按需加载 SSH 公钥 |
-| 管理 | 用户和群组列表、重设密码、[下载导入模板](./public/user-import-template.xlsx)、批量导入、注册和 SSH 公钥共享设置 | 仅管理员可见 |
-| 认证安全 | 应用、证书和身份提供者的新增与编辑 | 仅管理员可见 |
+| 管理 | 用户和群组列表、重设密码、[下载导入模板](./public/user-import-template.xlsx)、批量导入、注册和 SSH 公钥共享设置 | 组织管理员仅管理本组织及下级人员；群组管理仅限平台管理员 |
+| 认证安全 | 应用、证书和身份提供者的新增与编辑 | 组织管理员仅管理本组织专属应用，选项由 `/api/application/options` 提供 |
 | 登录页外观 | 应用编辑页「主题与个性化」内嵌编辑器（分组表单 + 实时预览 + JSON 导入导出） | 逐应用；随应用提交完整外观并兼容旧字段，见 `docs/login-config.md` |
-| 审计 | 登录会话列表 + 撤销 | 仅 `admin` 可见 |
+| 审计 | 登录会话列表 + 撤销 | 组织管理员只读查看本组织及下级成员的登录会话；平台管理员可查看全平台并撤销会话 |
 | 工作台 | 问候区 + 安全概览（MFA/通行密钥/邮箱/手机）+ 账号信息 + 安全建议 + 最近登录 + 按角色区分的快捷入口 | 登录后默认页 `/workspace` |
 
 ## 与 `ui/` 的差异（有意为之）

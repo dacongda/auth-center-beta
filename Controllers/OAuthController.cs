@@ -2,6 +2,7 @@ using AuthCenter.Data;
 using AuthCenter.Handler;
 using AuthCenter.Models;
 using AuthCenter.Providers.IdProvider;
+using AuthCenter.Services;
 using AuthCenter.Utils;
 using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
@@ -65,22 +66,17 @@ namespace AuthCenter.Controllers
                 return OAuthError("invalid_grant", "code invalid or expired");
             }
             if (grant is null || !OAuthCodeRules.ValidateBindings(grant, app.ClientId, redirectUri, scope, codeVerifier)
+                || !RedirectUriPolicy.IsAllowed(redirectUri, app.RedirectUrls)
                 || !OAuthCodeRules.ScopeSet(grant.Scope).IsSubsetOf((app.Scopes ?? []).Append("openid")))
                 return OAuthError("invalid_grant", "authorization code binding or verifier mismatch");
 
             // Never authorize from a cached User snapshot: deletion, disabling and stamp rotation invalidate the grant.
             var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group)
                 .FirstOrDefaultAsync(u => u.Id == grant.UserId);
-            if (user is null || !OAuthCodeRules.ValidateSubject(grant, user))
+            if (user is null || !OAuthCodeRules.ValidateSubject(grant, user) || !LoginApplicationRoute.AllowsUser(app, user))
                 return OAuthError("invalid_grant", "authorization is no longer valid");
 
-            if (user.Group is not null)
-            {
-                var groupNames = user.Group.Name.Split('/');
-                var groupRoles = await _authCenterDbContext.Group.Where(g => groupNames.Contains(g.Name))
-                    .Select(g => g.DefaultRoles).AsNoTracking().ToArrayAsync();
-                user.Roles = (user.Roles ?? []).Concat(groupRoles.SelectMany(r => r)).Distinct().ToArray();
-            }
+            user.Roles = await AccountSecurity.EffectiveRolesAsync(_authCenterDbContext, user);
 
             var tokenPack = TokenUtil.GenerateCodeToken(code, app.Cert, user, app, RequestUrl, grant.Scope, grant.Nonce);
             // Compare-and-delete is one Redis operation; parallel requests cannot both issue a token.
@@ -129,8 +125,8 @@ namespace AuthCenter.Controllers
 
                 var userId = claims.FindFirstValue("sub");
                 var stamp = claims.FindFirstValue("security_stamp");
-                var user = await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);
-                if (user is null || user.IsForbidden || string.IsNullOrEmpty(stamp) || stamp != user.SecurityStamp)
+                var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group).FirstOrDefaultAsync(u => u.Id == userId);
+                if (app is null || !AccountSecurity.IsCurrent(user, stamp) || !LoginApplicationRoute.AllowsUser(app, user!))
                     return Json(new { active = false });
 
                 var tokenObj = new JwtSecurityToken(token);

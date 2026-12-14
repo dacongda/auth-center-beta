@@ -1,6 +1,8 @@
 using AuthCenter.Data;
+using AuthCenter.Services;
 using AuthCenter.Utils;
 using AuthCenter.ViewModels.Response;
+using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
 
 namespace AuthCenter.Controllers
@@ -14,6 +16,7 @@ namespace AuthCenter.Controllers
         private readonly IConfiguration _configuration = configuration;
         private string RequestUrl => ControllerUtils.GetFrontUrl(_configuration, Request);
 
+        [EnableCors(OidcCorsPolicyProvider.Metadata)]
         [HttpGet("openid-configuration", Name = "openid-configuration")]
         public IActionResult OpenidConfiguration()
         {
@@ -39,6 +42,7 @@ namespace AuthCenter.Controllers
             return Json(config);
         }
 
+        [EnableCors(OidcCorsPolicyProvider.Metadata)]
         [HttpGet("jwks", Name = "jwks")]
         public IActionResult Jwks()
         {

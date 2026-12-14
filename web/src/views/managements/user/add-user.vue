@@ -1,6 +1,4 @@
 <script lang="ts" setup>
-import type { SelectOption, TreeOption } from 'naive-ui';
-
 import type { Group, User } from '@/types/models';
 
 import { computed, onMounted, ref, watch } from 'vue';
@@ -25,7 +23,8 @@ import AppPage from '@/components/AppPage.vue';
 import { useZodForm } from '@/composables/use-zod-form';
 import { t } from '@/locales';
 import { useAuthStore } from '@/stores/auth';
-import { getFlatGroupTree, getRolesByParentChain } from '@/utils/group';
+import { useUserStore } from '@/stores/user';
+import { businessRoles, getFlatGroupTree, getGroupPath, getInheritedRoles, isBusinessRole } from '@/utils/group';
 
 import { toGroupTreeOptions } from './group-tree';
 
@@ -39,12 +38,14 @@ defineOptions({ name: 'EditUser' });
 const route = useRoute();
 const router = useRouter();
 const message = useMessage();
+const userStore = useUserStore();
 
 const userId = computed(() => (route.params.id ? String(route.params.id) : null));
 const editing = computed(() => Boolean(userId.value));
 
-/** 只用于展示：归属群组继承来的默认角色（旧版 inheritRoles 字段） */
-const inheritRoles = ref<string[]>([]);
+const groups = ref<Group[]>([]);
+const groupTree = computed(() => toGroupTreeOptions(groups.value, userStore.isPlatformAdmin));
+const groupFlat = computed(() => getFlatGroupTree(groups.value));
 
 /** schema 用工厂函数：每次校验时构建，提示文案跟随当前语言 */
 const schema = () =>
@@ -57,14 +58,18 @@ const schema = () =>
           (value) => value === '' || /^[^\s@]+@[^\s@]+$/.test(value),
           t('users.validation.email'),
         ),
-      groupId: z.number().nullable(),
+      groupId: z.number().nullable().refine(
+        (id) => userStore.isPlatformAdmin
+          || (id !== null && id > 0 && groupFlat.value.some((group) => group.id === id)),
+        t('users.validation.groupRequired'),
+      ),
       id: z.string().trim().min(1, t('users.validation.idRequired')),
       isAdmin: z.boolean(),
       isForbidden: z.boolean(),
       name: z.string().trim().min(1, t('users.validation.nameRequired')),
       password: z.string(),
       phone: z.string(),
-      roles: z.array(z.string()),
+      roles: z.array(z.string()).refine((roles) => roles.every(isBusinessRole), t('users.validation.businessRole')),
     })
     .superRefine((value, context) => {
       if ((!editing.value || value.password !== '') && !value.password.trim()) {
@@ -81,7 +86,7 @@ type UserFormValues = z.infer<ReturnType<typeof schema>>;
 function createEmptyValues(): UserFormValues {
   return {
     email: '',
-    groupId: null,
+    groupId: userStore.managementGroupId,
     id: '',
     isAdmin: false,
     isForbidden: false,
@@ -102,43 +107,22 @@ function toFormValues(user: User): UserFormValues {
     name: user.name,
     password: '',
     phone: user.phone ?? '',
-    roles: user.roles ?? [],
+    roles: businessRoles(user.personalRoles ?? user.roles),
   };
 }
 
 const form = useZodForm(schema, createEmptyValues());
 
-const roleOptions = computed<SelectOption[]>(() => [
-  { label: t('users.role.user'), value: 'user' },
-  { label: t('users.role.admin'), value: 'admin' },
-]);
-
-const groupTree = ref<TreeOption[]>([]);
-const groupFlat = ref<Group[]>([]);
+const inheritRoles = computed(() => getInheritedRoles(getGroupPath(groupFlat.value, form.model.groupId)));
 const loading = ref(false);
 const saving = ref(false);
 
-function syncInheritRoles(): void {
-  const group = groupFlat.value.find((item) => item.id === form.model.groupId);
-  inheritRoles.value = group
-    ? getRolesByParentChain(groupFlat.value, group.parentChain ?? '')
-    : [];
-}
-
 async function loadGroupTree(): Promise<void> {
   try {
-    const groups = await getGroupTreeApi();
-    const list = groups ?? [];
-    groupFlat.value = getFlatGroupTree(list);
-    groupTree.value = [
-      { children: toGroupTreeOptions(list), id: 0, name: 'root' },
-    ];
+    groups.value = await getGroupTreeApi(userStore.managementGroupId);
   } catch {
-    // 请求失败时保留虚拟 root；错误提示由请求层弹出。
-    groupFlat.value = [];
-    groupTree.value = [{ id: 0, name: 'root' }];
+    groups.value = [];
   }
-  syncInheritRoles();
 }
 
 async function loadForm(): Promise<void> {
@@ -151,7 +135,9 @@ async function loadForm(): Promise<void> {
     } else {
       form.reset(createEmptyValues());
     }
-    syncInheritRoles();
+  } catch {
+    // 无法读取该用户时，不显示可能属于前一个用户的编辑表单。
+    await router.replace({ name: 'Users' });
   } finally {
     loading.value = false;
   }
@@ -169,7 +155,7 @@ async function handleSubmit(): Promise<void> {
       isForbidden: values.isForbidden,
       name: values.name.trim(),
       phone: values.phone.trim() || null,
-      roles: values.roles,
+      roles: businessRoles(values.roles),
     };
     if (userId.value) {
       const result = await updateUserApi({ ...payload, id: userId.value,
@@ -207,9 +193,6 @@ onMounted(() => {
   void loadGroupTree();
   void loadForm();
 });
-
-// 归属群组变化时刷新「继承角色」展示（旧版 handleValuesChange 行为）
-watch(() => form.model.groupId, syncInheritRoles);
 
 // AddUser / EditUser 共用同一路由组件，参数变化时重新加载
 watch(userId, () => {
@@ -282,7 +265,7 @@ watch(userId, () => {
             <NInput v-model:value="form.model.phone" :placeholder="t('users.form.phonePlaceholder')" />
           </NFormItem>
 
-          <NFormItem :label="t('users.form.isAdmin')">
+          <NFormItem :label="t('users.form.isAdmin')" :feedback="t('users.form.adminHint')">
             <NSwitch v-model:value="form.model.isAdmin" />
           </NFormItem>
 
@@ -290,28 +273,38 @@ watch(userId, () => {
             <NSwitch v-model:value="form.model.isForbidden" />
           </NFormItem>
 
-          <NFormItem :label="t('users.form.roles')">
+          <NFormItem
+            :label="t('users.form.roles')"
+            :feedback="form.feedback('roles') ?? t('users.form.rolesHint')"
+            :validation-status="form.status('roles')"
+          >
             <NSelect
               v-model:value="form.model.roles"
-              :options="roleOptions"
               filterable
               multiple
-              :placeholder="t('ui.placeholderSelect')"
+              :placeholder="t('users.form.rolesPlaceholder')"
               tag
+              @update:value="() => form.clearError('roles')"
             />
           </NFormItem>
 
-          <NFormItem :label="t('users.form.groupId')">
+          <NFormItem
+            :label="t('users.form.groupId')"
+            :feedback="form.feedback('groupId')"
+            :required="!userStore.isPlatformAdmin"
+            :validation-status="form.status('groupId')"
+          >
             <NTreeSelect
               v-model:value="form.model.groupId"
-              :default-expanded-keys="[0]"
+              :clearable="userStore.isPlatformAdmin"
+              :default-expanded-keys="[userStore.managementGroupId ?? 0]"
               :options="groupTree"
               children-field="children"
-              clearable
               filterable
               key-field="id"
               label-field="name"
               :placeholder="t('ui.placeholderSelect')"
+              @update:value="() => form.clearError('groupId')"
             />
           </NFormItem>
 

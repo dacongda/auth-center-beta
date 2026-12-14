@@ -1,4 +1,5 @@
 using AuthCenter.Models;
+using AuthCenter.Services;
 using AuthCenter.Utils;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -143,18 +144,17 @@ namespace AuthCenter.Data
                         context.SaveChanges();
                     }
 
-                    var defaultGroup = context.Set<Group>().FirstOrDefault(g => g.Name == "built-in");
+                    var defaultGroup = context.Set<Group>().FirstOrDefault(g => g.Name == ManagementScope.BuiltInName);
                     if (defaultGroup == null)
                     {
-                        context.Set<Group>().Add(new Group
+                        defaultGroup = new Group
                         {
-                            Id = 0,
-                            Name = "built-in",
+                            Name = ManagementScope.BuiltInName,
                             DisplayName = "Built-in Group",
                             DisableSignup = true,
-                            DefaultRoles = ["admin"],
-                            ParentChain = "built-in"
-                        });
+                            ParentChain = ManagementScope.BuiltInName
+                        };
+                        context.Set<Group>().Add(defaultGroup);
                         context.SaveChanges();
                     }
 
@@ -174,7 +174,7 @@ namespace AuthCenter.Data
                     var defaultApp = context.Set<Application>().FirstOrDefault(a => a.Name == "default");
                     if (defaultApp == null)
                     {
-                        context.Set<Application>().Add(new Application
+                        defaultApp = new Application
                         {
                             Id = 0,
                             Name = "default",
@@ -187,7 +187,7 @@ namespace AuthCenter.Data
                             CertId = 1,
                             ExpiredSecond = 3600 * 24 * 7, // One week
                             AccessExpiredSecond = 3600 * 2, // Two hour
-                            GroupIds = [1],
+                            GroupIds = [defaultGroup.Id],
                             Scopes = ["email", "phone"],
                             LoginMethods = [new("password", ""), new("code", "all"), new("passkey", "")],
                             LoginFormSetting = new LoginFormSetting
@@ -217,12 +217,9 @@ namespace AuthCenter.Data
                                 Type = "Captcha",
                                 Rule = ["Number"],
                             }]
-                        });
-                        context.SaveChanges();
-
-                        defaultGroup = context.Set<Group>().FirstOrDefault(g => g.Name == "built-in");
-                        defaultGroup!.DefaultApplicationId = 1;
-                        context.Set<Group>().Update(defaultGroup);
+                        };
+                        context.Set<Application>().Add(defaultApp);
+                        defaultGroup.DefaultApplication = defaultApp;
                         context.SaveChanges();
                     }
 
@@ -234,8 +231,7 @@ namespace AuthCenter.Data
                             Id = "admin",
                             Name = "admin",
                             Password = BCrypt.Net.BCrypt.HashPassword("rootroot"),
-                            Roles = ["admin"],
-                            GroupId = 1,
+                            GroupId = defaultGroup.Id,
                             IsAdmin = true
                         });
                         context.SaveChanges();

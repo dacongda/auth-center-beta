@@ -1,5 +1,6 @@
-﻿using AuthCenter.Data;
+using AuthCenter.Data;
 using AuthCenter.Models;
+using AuthCenter.Services;
 using AuthCenter.Utils;
 using AuthCenter.ViewModels;
 using Microsoft.AspNetCore.Authorization;
@@ -10,7 +11,7 @@ namespace AuthCenter.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
-    [Authorize(Roles = "admin")]
+    [Authorize(Policy = ManagementScope.PlatformPolicy)]
     public class CertController(AuthCenterDbContext authCenterDbContext, IConfiguration configuration) : Controller
     {
         private readonly AuthCenterDbContext _authCenterDbContext = authCenterDbContext;

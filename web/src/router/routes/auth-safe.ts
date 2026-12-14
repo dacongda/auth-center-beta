@@ -41,25 +41,25 @@ const authSafeRoutes: RouteRecordRaw[] = [
       },
       {
         component: () => import('@/views/managements/cert/cert.vue'),
-        meta: { icon: 'certificate', title: 'menu.certs' },
+        meta: { authority: ['platform-admin'], icon: 'certificate', title: 'menu.certs' },
         name: 'Certs',
         path: '/auth-safe/cert',
       },
       {
         component: () => import('@/views/managements/cert/edit-cert.vue'),
-        meta: { activeMenu: '/auth-safe/cert', hideInMenu: true, title: 'menu.certAdd' },
+        meta: { activeMenu: '/auth-safe/cert', authority: ['platform-admin'], hideInMenu: true, title: 'menu.certAdd' },
         name: 'AddCert',
         path: '/auth-safe/add-cert',
       },
       {
         component: () => import('@/views/managements/cert/edit-cert.vue'),
-        meta: { activeMenu: '/auth-safe/cert', hideInMenu: true, title: 'menu.certEdit' },
+        meta: { activeMenu: '/auth-safe/cert', authority: ['platform-admin'], hideInMenu: true, title: 'menu.certEdit' },
         name: 'EditCert',
         path: '/auth-safe/edit-cert/:id',
       },
       {
         component: () => import('@/views/managements/provider/provider.vue'),
-        meta: { icon: 'provider', title: 'menu.providers' },
+        meta: { authority: ['platform-admin'], icon: 'provider', title: 'menu.providers' },
         name: 'Providers',
         path: '/auth-safe/provider',
       },
@@ -67,6 +67,7 @@ const authSafeRoutes: RouteRecordRaw[] = [
         component: () => import('@/views/managements/provider/edit-provider.vue'),
         meta: {
           activeMenu: '/auth-safe/provider',
+          authority: ['platform-admin'],
           hideInMenu: true,
           title: 'menu.providerAdd',
         },
@@ -77,6 +78,7 @@ const authSafeRoutes: RouteRecordRaw[] = [
         component: () => import('@/views/managements/provider/edit-provider.vue'),
         meta: {
           activeMenu: '/auth-safe/provider',
+          authority: ['platform-admin'],
           hideInMenu: true,
           title: 'menu.providerEdit',
         },

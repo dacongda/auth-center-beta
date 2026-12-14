@@ -33,19 +33,19 @@ const managementRoutes: RouteRecordRaw[] = [
       },
       {
         component: () => import('@/views/managements/user/group.vue'),
-        meta: { icon: 'folder', title: 'menu.groups' },
+        meta: { authority: ['platform-admin'], icon: 'folder', title: 'menu.groups' },
         name: 'Groups',
         path: '/management/group',
       },
       {
         component: () => import('@/views/managements/user/add-group.vue'),
-        meta: { activeMenu: '/management/group', hideInMenu: true, title: 'menu.groupAdd' },
+        meta: { activeMenu: '/management/group', authority: ['platform-admin'], hideInMenu: true, title: 'menu.groupAdd' },
         name: 'AddGroup',
         path: '/management/add-group',
       },
       {
         component: () => import('@/views/managements/user/add-group.vue'),
-        meta: { activeMenu: '/management/group', hideInMenu: true, title: 'menu.groupEdit' },
+        meta: { activeMenu: '/management/group', authority: ['platform-admin'], hideInMenu: true, title: 'menu.groupEdit' },
         name: 'EditGroup',
         path: '/management/edit-group/:id',
       },

@@ -15,7 +15,7 @@ export default {
       bulkSshKeysHint: '开启后，本组成员的公钥可被批量读取。应用只能读取其授权群组及下属群组成员的公钥；批量读取不含未开启此项的子群组成员。',
       back: '返回上一页',
       defaultApplication: '默认应用',
-      defaultRoles: '默认角色组',
+      defaultRoles: '默认业务角色',
       disableSignup: '禁止注册',
       displayName: '显示名',
       displayNamePlaceholder: '请输入群组显示名',
@@ -31,10 +31,6 @@ export default {
       deleteConfirm: '是否删除群组 {name}',
       refreshChain: '刷新群组链',
       title: '群组列表',
-    },
-    role: {
-      admin: '管理员',
-      user: '用户',
     },
     validation: {
       displayNameRequired: '请输入显示名',
@@ -53,6 +49,7 @@ export default {
     },
     form: {
       addTitle: '新增用户',
+      adminHint: '仅直属顶级群组的用户可获得管理权限。built-in 管理员可管理整个平台，其他管理员只能管理本组织及下级的用户和专属应用。',
       back: '返回上一页',
       editTitle: '编辑用户',
       email: '邮箱',
@@ -71,7 +68,9 @@ export default {
       resetPasswordHint: '留空保持原密码；设置新密码将使该用户重新登录',
       phone: '手机号',
       phonePlaceholder: '请输入手机号',
-      roles: '角色组',
+      roles: '个人业务角色',
+      rolesHint: '业务角色不授予管理权限。admin、user 和 platform-admin 为系统保留名。',
+      rolesPlaceholder: '输入业务角色后按回车添加',
       securityChanged: '安全信息已修改，请重新登录',
     },
     import: {
@@ -101,10 +100,6 @@ export default {
       deleteConfirm: '是否删除用户 {name}',
       title: '用户列表',
     },
-    role: {
-      admin: '管理员',
-      user: '用户',
-    },
     tree: {
       addChildGroup: '添加子群组',
       viewGroupInfo: '查看群组信息',
@@ -114,7 +109,9 @@ export default {
       user: '普通用户',
     },
     validation: {
+      businessRole: '角色名不能为空，也不能使用 admin、user 或 platform-admin',
       email: '请输入正确的邮箱',
+      groupRequired: '请选择本组织内的群组',
       idRequired: '请输入编号',
       nameRequired: '请输入用户名',
       passwordRequired: '请输入密码',

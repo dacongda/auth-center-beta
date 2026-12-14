@@ -1,4 +1,5 @@
 using AuthCenter.Models;
+using AuthCenter.Services;
 
 namespace AuthCenter.ViewModels.Response;
 
@@ -9,6 +10,7 @@ public sealed class UserProfileResponse
     public string Name { get; init; } = "";
     public string Avatar { get; init; } = "";
     public string[] Roles { get; init; } = [];
+    public string[] PersonalRoles { get; init; } = [];
     public bool IsAdmin { get; init; }
     public int? GroupId { get; init; }
     public string? Email { get; init; }
@@ -30,6 +32,7 @@ public sealed class UserProfileResponse
         Name = user.Name,
         Avatar = user.Avatar,
         Roles = (roles ?? user.Roles ?? []).Distinct(StringComparer.Ordinal).ToArray(),
+        PersonalRoles = AccountSecurity.BusinessRoles(user.Roles),
         IsAdmin = user.IsAdmin,
         GroupId = user.GroupId,
         Email = user.Email,

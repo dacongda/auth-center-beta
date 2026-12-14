@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import type {
   ApplicationDetail,
+  Group,
   LoginFormSetting as LoginFormSettingModel,
 } from '@/types/models';
 
@@ -32,9 +33,8 @@ import {
 import {
   addApplicationApi,
   getApplicationApi,
-  getCertOptionsApi,
+  getApplicationOptionsApi,
   getGroupTreeApi,
-  getProviderOptionsApi,
   updateApplicationApi,
 } from '@/api';
 import AppIcon from '@/components/AppIcon.vue';
@@ -51,7 +51,9 @@ import {
 } from '@/login-config';
 import { t } from '@/locales';
 import { usePreferencesStore } from '@/stores/preferences';
+import { useUserStore } from '@/stores/user';
 import { parseColor, toHslString } from '@/utils/color';
+import { getFlatGroupTree } from '@/utils/group';
 
 import {
   getLoginMethod,
@@ -73,12 +75,13 @@ const route = useRoute();
 const router = useRouter();
 const message = useMessage();
 const preferences = usePreferencesStore();
+const userStore = useUserStore();
 
 const appId = computed(() => (route.params.id ? Number(route.params.id) : null));
 
 const certOptions = ref<Record<string, any>[]>([]);
 const providerOptions = ref<Record<string, any>[]>([]);
-const groupTree = ref<Record<string, any>[]>([]);
+const groupTree = ref<Group[]>([]);
 
 /** 认证链接页签里选择的登入群组 */
 const linkGroupName = ref<null | string>(null);
@@ -168,14 +171,13 @@ watch([appId, retryCount], async ([id], _previous, onCleanup) => {
   }
 
   try {
-    const [groups, providers, certs, detail] = await Promise.all([
-      getGroupTreeApi(),
-      getProviderOptionsApi(),
-      getCertOptionsApi(),
+    const [groups, { providers, certs }, detail] = await Promise.all([
+      getGroupTreeApi(userStore.managementGroupId),
+      getApplicationOptionsApi(),
       id ? getApplicationApi({ id }) : null,
     ]);
     if (stale) return;
-    groupTree.value = groups ?? [];
+    groupTree.value = groups;
     providerOptions.value = providers ?? [];
     certOptions.value = certs ?? [];
 
@@ -187,6 +189,7 @@ watch([appId, retryCount], async ([id], _previous, onCleanup) => {
       }
       Object.assign(data, detail, { id, loginMethods: detail.loginMethods ?? [] });
     } else {
+      if (userStore.managementGroupId && groups.length) data.groupIds = [userStore.managementGroupId];
       data.clientId = crypto.randomUUID().replaceAll('-', '');
       data.clientSecret = crypto.randomUUID().replaceAll('-', '');
       if (certs?.[0]?.id) data.certId = Number(certs[0].id);
@@ -199,17 +202,59 @@ watch([appId, retryCount], async ([id], _previous, onCleanup) => {
   }
 }, { immediate: true });
 
+/** 先检查原始地址，避免 URL 解析器把 /path/../* 等路径规范化成整站通配符。 */
+function validRedirect(value?: string, allowWildcard = false): boolean {
+  if (!value || /[\s\p{Cc}#\\]/u.test(value)) return false;
+  const parts = /^https?:\/\/([^/?@*%,]+)([/?].*)?$/i.exec(value);
+  if (!parts || parts[1].endsWith(':')) return false;
+  if (value.includes('*') && (!allowWildcard || parts[2] !== '/*')) return false;
+  try {
+    const { hostname, port } = new URL(value);
+    if (port === '0') return false;
+    // URL 已校验方括号内的 IPv6，并把国际化域名转为 ASCII。
+    return hostname.startsWith('[') || hostname.replace(/\.$/, '').split('.')
+      .every((label) => /^[a-z0-9_][a-z0-9_-]{0,62}$/i.test(label));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 提交前清洗：后端大量字段是不可空 int/string，前端表单允许「空行 / 清空输入 / null」，
  * 原样提交会触发 JSON 反序列化失败或落库脏值，这里统一归一化。
  */
 function sanitizeForSubmit(form: ApplicationDetail): null | string {
   if (!form.name?.trim()) return t('applications.validation.nameRequired');
+  if (!userStore.isPlatformAdmin) {
+    const allowedIds = new Set(getFlatGroupTree(groupTree.value).map((group) => group.id));
+    if (!form.groupIds?.length || !form.groupIds.every((id) => id > 0 && allowedIds.has(id))) {
+      return t('applications.validation.groupsRequired');
+    }
+  }
   // 1) 签名证书必填（后端 CertId 是非空 int）
   if (form.certId == null || Number(form.certId) <= 0) {
     return t('applications.validation.certificateRequired');
   }
   form.certId = Number(form.certId);
+
+  // 只跳过纯空行，不修改精确匹配所需的原始 URL；错误行号与表单保持一致。
+  const redirects = [];
+  for (const [index, url] of (form.redirectUrls ?? []).entries()) {
+    if (!url?.trim()) continue;
+    if (!validRedirect(url, true)) return t('applications.validation.redirectInvalid', { row: index + 1 });
+    redirects.push(url);
+  }
+  form.redirectUrls = redirects;
+
+  const samlRedirects = [];
+  for (const [index, mapping] of (form.samlRedirects ?? []).entries()) {
+    if (!mapping?.issuer?.trim() && !mapping?.redirectUrl?.trim()) continue;
+    if (!validRedirect(mapping.redirectUrl)) {
+      return t('applications.validation.samlRedirectInvalid', { row: index + 1 });
+    }
+    samlRedirects.push(mapping);
+  }
+  form.samlRedirects = samlRedirects;
 
   // 2) 数值字段清空后会变成 null，回落到默认值
   const numberDefaults: Record<string, number> = {
@@ -525,7 +570,7 @@ const previewApplication = computed<ApplicationDetail>(() => {
                 <NFormItem :label="t('applications.form.basic.darkLogoPreview')">
                   <img v-if="loginConfig.brand.logoDark" :src="loginConfig.brand.logoDark" style="height: 50px" />
                 </NFormItem>
-                <NFormItem :label="t('applications.form.basic.availableGroups')">
+                <NFormItem :label="t('applications.form.basic.availableGroups')" :required="!userStore.isPlatformAdmin">
                   <NTreeSelect
                     v-model:value="form.groupIds"
                     children-field="children"
@@ -581,13 +626,19 @@ const previewApplication = computed<ApplicationDetail>(() => {
                     <template #suffix>{{ t('applications.unit.minutes') }}</template>
                   </NInputNumber>
                 </NFormItem>
-                <NFormItem :label="t('applications.form.auth.redirectUri')">
+                <NFormItem
+                  :label="t('applications.form.auth.redirectUri')"
+                  :feedback="t('applications.form.auth.redirectHint')"
+                >
                   <NDynamicInput v-model:value="form.redirectUrls" />
                 </NFormItem>
                 <NFormItem :label="t('applications.form.auth.samlAudience')">
                   <NDynamicInput v-model:value="form.samlAudiences" />
                 </NFormItem>
-                <NFormItem :label="t('applications.form.auth.samlRedirect')">
+                <NFormItem
+                  :label="t('applications.form.auth.samlRedirect')"
+                  :feedback="t('applications.form.auth.samlRedirectHint')"
+                >
                   <NDynamicInput
                     v-model:value="form.samlRedirects"
                     :on-create="() => ({ issuer: '', redirectUrl: '' })"
@@ -658,6 +709,7 @@ const previewApplication = computed<ApplicationDetail>(() => {
                 <NFormItem :label="t('applications.form.auth.certificate')">
                   <NSelect
                     v-model:value="form.certId"
+                    label-field="name"
                     :options="certSelectOptions"
                     :render-label="renderCertLabel"
                   />

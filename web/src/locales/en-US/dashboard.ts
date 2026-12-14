@@ -8,7 +8,7 @@ const enUS: typeof zhCN = {
       group: 'Group',
       loginApplication: 'Sign-in application',
       name: 'Name',
-      role: 'Role',
+      role: 'Business roles',
       userId: 'User ID',
       username: 'Username',
     },
@@ -32,7 +32,8 @@ const enUS: typeof zhCN = {
       thirdParty: 'Third-party',
     },
     role: {
-      admin: 'Administrator',
+      admin: 'Organization administrator',
+      platformAdmin: 'Platform administrator',
       user: 'Standard user',
     },
     sections: {

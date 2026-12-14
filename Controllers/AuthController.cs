@@ -332,7 +332,7 @@ namespace AuthCenter.Controllers
             catch (JsonException) { return null; }
         }
 
-        private static bool UserInGroup(User user, Group group) => user.GroupId == group.Id || user.Group?.TopId == group.Id;
+        private static bool UserInGroup(User user, Group group) => GroupHierarchy.RootId(user) == group.Id;
 
         private string GetLoginBinding(LoginUser request)
         {
@@ -384,10 +384,14 @@ namespace AuthCenter.Controllers
             };
 
             var responseType = Request.Query["response_type"].ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (loginUser.Type == "oauth" && (!RedirectUriPolicy.IsAllowed(Request.Query["redirect_uri"], application.RedirectUrls)
+            if (loginUser.Type == "oauth" && (Request.Query["redirect_uri"].Count != 1
+                || !RedirectUriPolicy.IsAllowed(Request.Query["redirect_uri"], application.RedirectUrls)
                 || responseType.Length == 0 || responseType.Any(t => t is not ("code" or "id_token" or "token"))
                 || !OAuthCodeRules.ValidatePkceChallenge(Request.Query["code_challenge"], Request.Query["code_challenge_method"])))
                 return JSONResult.ResponseError("授权请求、PKCE或回调地址错误");
+            if (loginUser.Type == "cas" && (Request.Query["service"].Count != 1
+                || !RedirectUriPolicy.IsAllowed(Request.Query["service"], application.RedirectUrls)))
+                return JSONResult.ResponseError("目标地址不在许可地址内");
             string accessToken = "";
 
             // Separate management/protocol session entities: a tracked primary key must never be rewritten.
@@ -430,14 +434,7 @@ namespace AuthCenter.Controllers
                 user.Group = await _authCenterDbContext.Group.FindAsync(user.GroupId);
             }
 
-            var parentGroupNames = user.Group!.Name.Split('/');
-            var groupChainRoleList = await _authCenterDbContext.Group
-                .Where(u => parentGroupNames.Contains(u.Name))
-                .Select(u => u.DefaultRoles).AsNoTracking().ToArrayAsync();
-
-            user.Roles = user.Roles.Concat(groupChainRoleList.SelectMany(roles => roles))
-                .Distinct(StringComparer.Ordinal).ToArray();
-
+            user.Roles = await AccountSecurity.EffectiveRolesAsync(_authCenterDbContext, user);
 
             if (loginUser.Type == "oauth")
             {
@@ -446,11 +443,6 @@ namespace AuthCenter.Controllers
                 var scope = Request.Query["scope"].ToString();
                 var state = Request.Query["state"].ToString();
                 var nonce = Request.Query["nonce"].ToString();
-
-                if (!RedirectUriPolicy.IsAllowed(redirectUrl, application.RedirectUrls))
-                {
-                    return JSONResult.ResponseError("目标地址不在许可地址内");
-                }
 
                 Dictionary<string, string> dict = [];
 
@@ -580,11 +572,6 @@ namespace AuthCenter.Controllers
             else if (loginUser.Type == "cas")
             {
                 var service = Request.Query["service"];
-                if (application.RedirectUrls?.Where(allowedUrl => allowedUrl == service).Any() != true)
-                {
-                    return JSONResult.ResponseError("目标地址不在许可地址内");
-                }
-
                 var st = $"ST-{Guid.NewGuid().ToString("N").ToUpper()}";
                 var pgtiou = $"PGTIOU-{Guid.NewGuid().ToString("N").ToUpper()}";
                 var casResp = CasUtils.GenerateServiceResponse(user, pgtiou, service, loginUser.RememberMe);
@@ -670,7 +657,7 @@ namespace AuthCenter.Controllers
                 user.PhoneVerified = true;
             }
 
-            user.Roles = group.DefaultRoles;
+            // Group roles are inherited dynamically. Copying them here would survive later moves and revocations.
             user.Password = BCrypt.Net.BCrypt.HashPassword(registerUser.Password);
 
             _authCenterDbContext.User.Add(user);
@@ -740,11 +727,7 @@ namespace AuthCenter.Controllers
                 var redirectUrl = Request.Form["post_logout_redirect_uri"];
                 if (!String.IsNullOrEmpty(redirectUrl))
                 {
-                    var parsedRedirectUrl = new Uri(redirectUrl!);
-                    var targetRedirect = app!.RedirectUrls?
-                    .Where(allowedUrl => (new Uri(allowedUrl)).Host == parsedRedirectUrl.Host)
-                    .FirstOrDefault();
-                    if (targetRedirect == null)
+                    if (redirectUrl.Count != 1 || !RedirectUriPolicy.IsAllowed(redirectUrl, app?.RedirectUrls))
                     {
                         Response.StatusCode = 400;
                         return Json(new
@@ -754,6 +737,7 @@ namespace AuthCenter.Controllers
                         });
                     }
 
+                    var parsedRedirectUrl = new Uri(redirectUrl!);
                     var redirect = new UriBuilder(parsedRedirectUrl);
                     var state = Request.Form["state"].FirstOrDefault();
                     if (!String.IsNullOrEmpty(state))
@@ -871,7 +855,7 @@ namespace AuthCenter.Controllers
                     .Where(UserLookupRules.ByAlias(destination)).Take(2).ToListAsync());
                 if (currentUser is null || !UserLookupRules.MatchesCodeDestination(currentUser, destination, type) || currentUser.IsForbidden
                     || !UserLookupRules.AllowsLoginCode(app, type)
-                    || !app.GroupIds.Contains(currentUser.GroupId ?? 0) && !app.GroupIds.Contains(currentUser.Group?.TopId ?? 0))
+                    || !LoginApplicationRoute.AllowsUser(app, currentUser))
                     return JSONResult.ResponseError("用户不可用或不允许验证码登录");
             }
             if (purpose == "Register") currentUser = null;
@@ -921,15 +905,15 @@ namespace AuthCenter.Controllers
             }
 
             var user = await _authCenterDbContext.User.Where(u => u.Email == request.Destination).Include(u => u.Group).FirstOrDefaultAsync();
-            if (user == null || user.GroupId == null)
+            if (user == null || !LoginApplicationRoute.AllowsUser(app, user))
             {
                 return JSONResult.ResponseError("用户不存在");
             }
 
-            if (!app.GroupIds.Any(item => item == user.GroupId))
-            {
-                return JSONResult.ResponseError("用户不存在");
-            }
+            var rootId = GroupHierarchy.RootId(user);
+            var root = await _authCenterDbContext.Group.Where(g => g.Id == rootId && g.ParentId == 0)
+                .Select(g => g.Name).FirstOrDefaultAsync();
+            if (root == null) return JSONResult.ResponseError("用户不存在");
 
             var tokenId = Guid.NewGuid().ToString();
             var cert = app.Cert!;
@@ -946,7 +930,7 @@ namespace AuthCenter.Controllers
                 AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(300)
             });
 
-            var resetLink = $"{RequestUrl}/auth/confirm-forget/{user.Group!.Name}?token={forgetToken}";
+            var resetLink = $"{RequestUrl}/auth/confirm-forget/{Uri.EscapeDataString(root)}?token={forgetToken}";
             var body = mProvider.LinkBody?.Replace("%link%", resetLink) ?? "";
 
             bool sent;
@@ -1000,8 +984,9 @@ namespace AuthCenter.Controllers
                 if (claims.FindFirstValue("token_type") != "forget_password") return JSONResult.ResponseError("令牌用途错误");
             }
             catch { return JSONResult.ResponseError("链接已失效"); }
-            var user = await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == token.Subject);
+            var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group).FirstOrDefaultAsync(u => u.Id == token.Subject);
             if (!MfaPolicy.IsCurrent(ticket, user) || ticket!.LoginApplication != app!.Id
+                || !LoginApplicationRoute.AllowsUser(app, user!)
                 || token.Claims.FirstOrDefault(c => c.Type == "security_stamp")?.Value != user!.SecurityStamp)
                 return JSONResult.ResponseError("链接已失效");
             if (!await AtomicCache.RemoveStringIfEqualsAsync(redis, key, cached!)) return JSONResult.ResponseError("链接已使用");
@@ -1068,7 +1053,7 @@ namespace AuthCenter.Controllers
                 return JSONResult.ResponseError("删除失败");
             }
 
-            if (!User.IsInRole("admin") && (userSession.UserId != User.Identity?.Name))
+            if (userSession.UserId != User.Identity?.Name && !ManagementScope.Current(HttpContext).IsPlatform)
             {
                 return JSONResult.ResponseError("删除失败");
             }

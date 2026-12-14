@@ -28,6 +28,7 @@ import AppPage from '@/components/AppPage.vue';
 import AppTable from '@/components/AppTable.vue';
 import { useTable } from '@/composables/use-table';
 import { t } from '@/locales';
+import { useUserStore } from '@/stores/user';
 
 import { goAddGroup, goEditGroup } from './group-data';
 import { flattenGroups, toGroupTreeOptions } from './group-tree';
@@ -39,9 +40,10 @@ import { goAddUser, goEditUser, getUserColumns } from './user-data';
  */
 const router = useRouter();
 const message = useMessage();
+const userStore = useUserStore();
 
-const groupTree = ref<TreeOption[]>([]);
 const rawGroups = ref<Group[]>([]);
+const groupTree = computed(() => toGroupTreeOptions(rawGroups.value, userStore.isPlatformAdmin));
 
 /** 当前选中节点的 parentChain / 群组 id（root = 不过滤） */
 const currentParentChain = ref<null | string>(null);
@@ -69,18 +71,12 @@ async function handleDelete(row: UserRow): Promise<void> {
   await reload();
 }
 
-/** 加载群组树，并包一层虚拟 root（id=0，与旧版一致） */
+/** 只有平台管理员可以在虚拟 root 下查看全部群组和未分组用户。 */
 async function loadGroupTree(): Promise<void> {
   try {
-    const groups = await getGroupTreeApi();
-    rawGroups.value = groups ?? [];
-    groupTree.value = [
-      { children: toGroupTreeOptions(rawGroups.value), id: 0, name: 'root' },
-    ];
+    rawGroups.value = await getGroupTreeApi(userStore.managementGroupId);
   } catch {
-    // 后端在没有任何群组时会返回错误：保留仅含 root 的空树，错误提示由请求层弹出
     rawGroups.value = [];
-    groupTree.value = [{ id: 0, name: 'root' }];
   }
 }
 
@@ -106,6 +102,7 @@ const dropdownOptions = computed<DropdownOption[]>(() => [
 ]);
 
 function handleNodeContextMenu(event: MouseEvent, option: TreeOption): void {
+  if (!userStore.isPlatformAdmin) return;
   event.preventDefault();
   const id = typeof option.id === 'number' ? option.id : 0;
   contextGroup.value = { id, name: String(option.name ?? '') };
@@ -174,12 +171,12 @@ function openImport(): void {
   successImportList.value = [];
   failImportList.value = [];
   importSummary.value = null;
-  importGroupId.value = currentGroupId.value;
+  importGroupId.value = currentGroupId.value ?? userStore.managementGroupId;
 }
 
 async function handleImportUser(): Promise<void> {
   const file = importFileList.value[0]?.file;
-  if (!importGroupId.value) {
+  if (!importGroupId.value || !importGroupOptions.value.some(({ value }) => value === importGroupId.value)) {
     message.warning(t('users.import.groupRequired'));
     return;
   }
@@ -227,14 +224,14 @@ onMounted(() => {
     >
       <template #1>
         <div class="user-page__aside">
-          <NButton block type="primary" @click="() => goAddGroup(router, 0)">
+          <NButton v-if="userStore.isPlatformAdmin" block type="primary" @click="() => goAddGroup(router, 0)">
             {{ t('users.list.addGroup') }}
           </NButton>
           <div class="user-page__tree">
             <NTree
               :data="groupTree"
-              :default-expanded-keys="[0]"
-              :default-selected-keys="[0]"
+              :default-expanded-keys="[userStore.managementGroupId ?? 0]"
+              :default-selected-keys="[userStore.managementGroupId ?? 0]"
               :node-props="nodeProps"
               children-field="children"
               key-field="id"
@@ -273,6 +270,7 @@ onMounted(() => {
     </NSplit>
 
     <NDropdown
+      v-if="userStore.isPlatformAdmin"
       :options="dropdownOptions"
       :show="dropdownVisible"
       :x="dropdownX"

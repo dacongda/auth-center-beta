@@ -1,6 +1,9 @@
 import type { PageQuery, PageResult } from '@/types/api';
 import type { ApplicationDetail } from '@/types/models';
 
+import type { CertOption } from './cert';
+import type { ProviderOption } from './provider';
+
 import { http } from './client';
 
 /** 应用列表 */
@@ -11,6 +14,11 @@ export function getApplicationListApi(params: PageQuery & Record<string, unknown
 /** 按 Id 查询应用 */
 export function getApplicationApi(params: { id: number }) {
   return http.get<ApplicationDetail>('/application', { params });
+}
+
+/** 应用表单的只读候选项，不需要证书或身份提供者的管理权限。 */
+export function getApplicationOptionsApi() {
+  return http.get<{ certs: CertOption[]; providers: ProviderOption[] }>('/application/options');
 }
 
 /** 按群组查询应用 */

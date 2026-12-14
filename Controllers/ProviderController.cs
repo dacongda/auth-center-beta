@@ -1,6 +1,7 @@
 using AuthCenter.Data;
 using AuthCenter.Models;
 using AuthCenter.Providers.SMSProvider;
+using AuthCenter.Services;
 using AuthCenter.Utils;
 using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
@@ -12,7 +13,7 @@ namespace AuthCenter.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "admin")]
+    [Authorize(Policy = ManagementScope.PlatformPolicy)]
     public class ProviderController(AuthCenterDbContext authCenterDbContext) : Controller
     {
         private readonly AuthCenterDbContext _authCenterDbContext = authCenterDbContext;

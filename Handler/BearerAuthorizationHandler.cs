@@ -57,18 +57,8 @@ namespace AuthCenter.Handler
 
                 var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group)
                     .FirstOrDefaultAsync(u => u.Id == subject);
-                if (!AccountSecurity.IsCurrent(user, stamp)) return Fail();
-                var inheritedRoles = new List<string>();
-                if (user!.Group is not null)
-                {
-                    var chain = user.Group.ParentChain;
-                    var groupRoles = await _authCenterDbContext.Group.AsNoTracking()
-                        .Where(g => g.Id == user.GroupId || g.ParentChain != "" && (g.ParentChain == chain || chain.StartsWith(g.ParentChain + "/")))
-                        .Select(g => g.DefaultRoles).ToListAsync();
-                    inheritedRoles.AddRange(groupRoles.SelectMany(roles => roles));
-                }
-                // Append is non-mutating: construct and assign the effective roles, including the platform role.
-                user!.Roles = AccountSecurity.EffectiveRoles(user, inheritedRoles);
+                if (!AccountSecurity.IsCurrent(user, stamp) || !LoginApplicationRoute.AllowsUser(app, user!)) return Fail();
+                user!.Roles = await AccountSecurity.EffectiveRolesAsync(_authCenterDbContext, user);
                 user.LoginApplication = app.Id;
                 var claims = user.Roles.Select(role => new Claim(ClaimTypes.Role, role)).ToList();
                 claims.Add(new(ClaimTypes.NameIdentifier, user.Id));

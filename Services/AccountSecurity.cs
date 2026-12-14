@@ -1,5 +1,7 @@
+using AuthCenter.Data;
 using AuthCenter.Models;
 using AuthCenter.ViewModels.Request;
+using Microsoft.EntityFrameworkCore;
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using System.Text;
@@ -33,19 +35,30 @@ public static class AccountSecurity
         .Where(role => !string.IsNullOrWhiteSpace(role))
         .Select(role => role.Trim()).Distinct(StringComparer.Ordinal).ToArray();
 
+    public static string[] BusinessRoles(IEnumerable<string>? roles) => NormalizeRoles(roles)
+        .Where(role => !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(role, "user", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(role, ManagementScope.PlatformRole, StringComparison.OrdinalIgnoreCase)).ToArray();
+
     public static string[] EffectiveRoles(User user, IEnumerable<string>? inheritedRoles = null) =>
-        NormalizeRoles((user.Roles ?? []).Concat(inheritedRoles ?? []))
-            // Platform privileges come only from the current database IsAdmin flag.
-            .Where(role => !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(role, "user", StringComparison.OrdinalIgnoreCase))
-            .Append(user.IsAdmin ? "admin" : "user").ToArray();
+        BusinessRoles((user.Roles ?? []).Concat(inheritedRoles ?? []))
+            .Append(ManagementScope.For(user).IsAdmin ? "admin" : "user").ToArray();
+
+    public static async Task<string[]> EffectiveRolesAsync(AuthCenterDbContext db, User user)
+    {
+        if (user.GroupId is not int groupId) return EffectiveRoles(user);
+        var ids = GroupHierarchy.AncestorIds(db, groupId);
+        var inherited = await db.Group.Where(g => ids.Contains(g.Id)).OrderBy(g => g.Id)
+            .Select(g => g.DefaultRoles).ToListAsync();
+        return EffectiveRoles(user, inherited.SelectMany(roles => roles));
+    }
 
     public static User Create(CreateUserRequest request) => new()
     {
         Id = request.Id,
         Name = request.Name,
         Password = HashPassword(request.Password),
-        Roles = NormalizeRoles(request.Roles),
+        Roles = BusinessRoles(request.Roles),
         IsAdmin = request.IsAdmin,
         IsForbidden = request.IsForbidden,
         Email = NormalizeContact(request.Email),
@@ -77,7 +90,7 @@ public static class AccountSecurity
         }
         if (request.Roles is not null)
         {
-            var roles = NormalizeRoles(request.Roles);
+            var roles = BusinessRoles(request.Roles);
             securityChanged |= !(target.Roles ?? []).ToHashSet(StringComparer.Ordinal).SetEquals(roles);
             target.Roles = roles;
         }
