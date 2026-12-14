@@ -365,3 +365,7 @@ FodyWeavers.xsd
 upload/
 wwwroot/
 /appsettings.Development.json
+
+# Local tool settings and review reports
+/.claude/
+/report/

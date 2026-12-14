@@ -30,6 +30,7 @@
 **/*.patch
 .claude
 .github
+report
 appsettings.Development.json
 appsettings.*.local.json
 data/postgres
