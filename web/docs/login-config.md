@@ -201,6 +201,10 @@ VITE_LOGIN_CONFIG_URL=https://sso.example.com/api/login-config
 
 编辑器通过 `GET /api/application` 读取；登录和注册通过 `GET /api/group/getGroupWithApplication` 的 `defaultApplication` 读取同一字段。外观会公开给未登录的用户，不能包含凭据。部署时请先更新后端，再启用新前端，避免旧后端忽略扩展字段。首次保存前，请核对当前浏览器导入的历史扩展和部署文件。
 
+**区分外观与权限**：`links.registerVisible` 仅决定是否展示注册链接。是否允许注册由顶级群组的「禁止注册」开关决定。首次创建的 `built-in` 默认禁止注册，升级不会覆盖原设置。
+
+**组织选择不由外观 JSON 控制**。OIDC 请求使用 `client_id`，登录页据此以 `clientId` 查询上述接口。未指定组织时不发送 `groupName`：接口在 `loginGroups` 中只返回应用允许且配置了默认应用的顶级组织。只有一个时自动选中；多个时先展示应用品牌与「登录组织」选择器。显式链接 `/auth/login/{groupName}` 只能预选获许可的组织。详见[群组与应用授权](../../docs/system-guide.md#31-群组角色与应用授权)。
+
 ## 5. 旧字段兼容
 
 应用编辑里已有的 `loginFormSetting` / `theme` / `logoUrl` 仍生效，映射关系：

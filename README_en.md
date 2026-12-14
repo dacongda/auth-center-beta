@@ -7,6 +7,7 @@
   <p>
     <a href="#architecture">Architecture</a> ·
     <a href="#quick-start">Quick Start</a> ·
+    <a href="./docs/system-guide.md">User Guide (中文)</a> ·
     <a href="#integrating-an-application">Integrating an Application</a> ·
     <a href="#configuration-and-local-development">Local Development</a> ·
     <a href="#screenshots">Screenshots</a> ·
@@ -38,7 +39,7 @@ A single ASP.NET Core 10 service hosts the Vue 3 login pages, admin console, and
   - Built-in rate limiting on login and verification endpoints, session invalidation via security stamp on password/MFA/permission changes, session listing, and token revocation.
 - **Application, Group & User Administration**
   - Register multiple client applications with independent redirect URIs, scopes, signing certificates (RSA / ECDSA), token lifetimes, and customizable login page branding.
-  - Hierarchical groups with role inheritance, and bulk user import via Excel (`.xlsx`).
+  - Administrators can manage nested groups and inherited roles, reset user passwords, and create or update accounts with the [Excel import template](./web/public/user-import-template.xlsx).
 - **Pluggable Providers** (configured in the admin console)
   - **External IdPs**: OAuth 2.0, OIDC, SAML 2.0, and WeChat.
   - **CAPTCHA**: Built-in image CAPTCHA, hCaptcha, reCAPTCHA v2, Cloudflare Turnstile, Aliyun Captcha, and Tencent TSec.
@@ -73,6 +74,8 @@ docker compose ps
 | `redis-auth` | `redis/redis-stack:latest` | Redis session and ticket store | Not exposed by default |
 
 On startup, HuiPass automatically runs EF Core migrations and seeds an empty database with the default `built-in` group, `default` application, signing certificate, built-in image CAPTCHA provider, and initial administrator account.
+
+Self-registration is disabled when `built-in` is first created. Upgrades preserve existing registration settings. Review each top-level group's registration switch in the group editor.
 
 ### 2. First Sign-In
 

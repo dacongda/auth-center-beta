@@ -7,6 +7,7 @@
   <p>
     <a href="#系统架构">系统架构</a> ·
     <a href="#快速开始">快速开始</a> ·
+    <a href="./docs/system-guide.md">系统使用指南</a> ·
     <a href="#接入应用">接入应用</a> ·
     <a href="#配置与本地开发">本地开发</a> ·
     <a href="#界面预览">界面预览</a> ·
@@ -16,7 +17,7 @@
 
 HuiPass 集中管理用户身份、单点登录（SSO）和客户端应用接入。它支持 **OAuth 2.0**、**OpenID Connect（OIDC）**、**SAML 2.0** 和 **CAS**，并可作为联邦代理接入外部身份源。
 
-按角色查阅：[系统使用指南](./docs/system-guide.md) · [SSH 公钥接口](./docs/ssh-public-keys.md) · [登录页配置](./web/docs/login-config.md)。
+常用操作：[组织登录与账户设置](./docs/system-guide.md#21-登录方式) · [重设密码与批量导入](./docs/system-guide.md#33-用户管理与-excel-批量导入) · [SSH 公钥接口](./docs/ssh-public-keys.md) · [登录页配置](./web/docs/login-config.md)。
 
 ## 系统架构
 
@@ -38,7 +39,7 @@ HuiPass 集中管理用户身份、单点登录（SSO）和客户端应用接入
   - 内置登录与验证接口限流、密码/MFA/权限变更后的会话失效机制（SecurityStamp），以及会话查看与令牌撤销。
 - **应用、群组与用户管理**
   - 支持多客户端应用注册，可分别配置回调地址、作用域、签名证书（RSA / ECDSA）、令牌有效期与登录页样式。
-  - 支持层级群组与角色继承，以及基于 Excel（`.xlsx`）的批量用户导入。
+  - 支持层级群组、角色继承和管理员重设用户密码。可在「管理 → 用户列表」下载 [Excel 导入模板](./web/public/user-import-template.xlsx)，批量新增或更新用户。
 - **可插拔外部集成**（在管理后台按需配置）
   - **外部身份源**：OAuth 2.0、OIDC、SAML 2.0、微信。
   - **验证码**：内置图形验证码、hCaptcha、reCAPTCHA v2、Cloudflare Turnstile、阿里云验证码、腾讯云验证码。
@@ -73,6 +74,8 @@ docker compose ps
 | `redis-auth` | `redis/redis-stack:latest` | Redis 会话与临时票据存储 | 默认不对外暴露 |
 
 服务启动后会自动执行 EF Core 数据库迁移，并在空库时初始化默认群组（`built-in`）、默认应用（`default`）、默认签名证书、内置图形验证码及初始管理员账号。
+
+首次创建 `built-in` 时默认禁止自助注册。升级不改变已配置的注册策略。管理员可在「管理 → 群组列表 → 编辑」核对每个顶级群组的「禁止注册」开关。
 
 ### 2. 首次登录
 
