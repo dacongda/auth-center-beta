@@ -881,6 +881,39 @@ test('Cloud captcha saves without a rule; appearance survives clearing browser s
   await page.locator('img[src="/new.svg"]').first().waitFor();
 });
 
+test('External CAPTCHA checks the unsaved draft and requires server confirmation', async t => {
+  const { api, login, button, page, capture, calls } = await fixture(t);
+  api.provider = { id: 4, name: 'cloud', type: 'Captcha', subType: 'Cloudflare', clientId: 'old-site', hasClientSecret: true };
+  api['provider/testcaptcha'] = null;
+  await page.addInitScript(() => {
+    window.turnstile = { render: (_, options) => options.callback(`token-${options.sitekey}`) };
+  });
+  await login('/auth-safe/edit-provider/4');
+  const secret = page.getByPlaceholder('已配置，留空保留原密钥');
+  assert.equal(await secret.inputValue(), '');
+  await page.locator('input').evaluateAll(inputs => {
+    const site = inputs.find(input => input.value === 'old-site');
+    site.value = 'new-site';
+    site.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const check = () => button('测试验证码').click();
+  const body = await capture('provider/testcaptcha', check);
+  assert.equal(body.provider.clientId, 'new-site');
+  assert.ok(!('clientSecret' in body.provider));
+  assert.equal(body.code, 'token-new-site');
+  await page.getByText('Fixture error').first().waitFor();
+  assert.equal(await page.getByText('验证码测试通过').count(), 0);
+  api['provider/testcaptcha'] = {};
+  await check();
+  await page.getByText('验证码测试通过').waitFor();
+  assert.ok(!calls.some(c => c.key === 'provider' && c.method !== 'GET'));
+  const save = () => capture('provider', () => button('提交').click());
+  assert.ok(!('clientSecret' in await save()));
+  await secret.fill('replacement-fixture');
+  assert.equal((await save()).clientSecret, 'replacement-fixture');
+  await page.waitForFunction(() => document.querySelector('input[type=password]')?.value === '');
+});
+
 test('Invalid theme colors cannot be saved; blank and legacy malformed colors do not break rendering', async t => {
   const { app, page, login, button, calls, capture, go } = await fixture(t);
   await login('/auth-safe/edit-application/1');

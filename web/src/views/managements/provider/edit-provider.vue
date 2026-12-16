@@ -24,11 +24,13 @@ import {
 import {
   addProviderApi,
   getProviderApi,
+  testCaptchaApi,
   testSendEmailApi,
   testSendSmsApi,
   updateProviderApi,
 } from '@/api';
 import AppPage from '@/components/AppPage.vue';
+import Captcha from '@/components/Captcha.vue';
 import { t } from '@/locales';
 
 import {
@@ -63,6 +65,8 @@ const sending = ref(false);
 const testDestination = ref('');
 const drafts = new Map<string, Provider>();
 let snapshot: Provider = initial;
+const hasSavedSecret = computed(() => form.value.type === snapshot.type &&
+  form.value.subType === snapshot.subType && snapshot.hasClientSecret);
 
 const fieldList = computed(() =>
   providerFieldArray[form.value.type]?.[form.value.subType] ?? [],
@@ -102,7 +106,7 @@ watch([providerId, retry], async ([id], _previous, onCleanup) => {
       loadState.value = 'failed';
       return;
     }
-    snapshot = id === null ? initial : { ...detail, id };
+    snapshot = id === null ? initial : { ...detail, id, clientSecret: undefined };
     onReset();
     loadState.value = 'ready';
   } catch {
@@ -154,8 +158,13 @@ async function onSubmit() {
     if (providerId.value) {
       await updateProviderApi(payload);
       if (providerId.value !== payload.id) return;
-      snapshot = payload;
-      drafts.clear();
+      snapshot = {
+        ...payload,
+        hasClientSecret: Boolean(payload.clientSecret?.trim() ||
+          (payload.type === snapshot.type && payload.subType === snapshot.subType && snapshot.hasClientSecret)),
+        clientSecret: undefined,
+      };
+      onReset();
       message.success(t('providers.form.updateSuccess'));
     } else {
       await addProviderApi(payload);
@@ -167,6 +176,37 @@ async function onSubmit() {
   } finally {
     saving.value = false;
   }
+}
+
+const captcha = ref<InstanceType<typeof Captcha>>();
+// 配置变更时替换快照，让验证码组件取消旧挑战。
+const captchaDraft = computed(() =>
+  form.value.type === 'Captcha' && form.value.subType !== 'Default' && fieldList.value.length
+    ? providerFormValues(form.value)
+    : null,
+);
+
+function testCaptcha() {
+  const provider = captchaDraft.value;
+  if (!provider || sending.value || !getPayload()) return;
+  const missing = fieldList.value.find(({ name }) =>
+    !(name === 'clientSecret' && hasSavedSecret.value) && !String(provider[name] ?? '').trim(),
+  );
+  if (missing) {
+    message.warning(`${t(missing.labelKey)}: ${t('validation.required')}`);
+    return;
+  }
+  captcha.value?.showPopupCaptcha(async ({ captchaId, code }) => {
+    sending.value = true;
+    try {
+      await testCaptchaApi({ provider, captchaId, code });
+      if (provider === captchaDraft.value) message.success(t('providers.form.captchaSuccess'));
+    } catch {
+      // 请求层已显示验票失败原因。
+    } finally {
+      sending.value = false;
+    }
+  }, {});
 }
 
 async function testSend() {
@@ -277,7 +317,12 @@ async function fetchMetadata() {
 
           <!-- accessKeySecret -->
           <NFormItem v-if="field.name === 'clientSecret'" :label="t(field.labelKey)">
-            <NInput v-model:value="form.clientSecret" type="password" />
+            <NInput
+              v-model:value="form.clientSecret"
+              type="password"
+              autocomplete="new-password"
+              :placeholder="hasSavedSecret ? t('providers.form.keepSecret') : undefined"
+            />
           </NFormItem>
 
           <!-- discovery / metadata / smtp server -->
@@ -476,6 +521,13 @@ async function fetchMetadata() {
             <NSwitch v-model:value="enableSSL" />
           </NFormItem>
         </template>
+
+        <NFormItem v-if="captchaDraft" :label="t('auth.captcha')">
+          <NButton :loading="sending" :disabled="sending" @click="testCaptcha">
+            {{ t('providers.form.captchaTest') }}
+          </NButton>
+          <Captcha ref="captcha" :provider="captchaDraft" />
+        </NFormItem>
 
         <!-- 邮件 / 短信连通性测试 -->
         <NFormItem

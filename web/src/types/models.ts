@@ -76,6 +76,7 @@ export interface Provider extends BaseModel {
   faviconUrl?: string | null;
   clientId?: string | null;
   clientSecret?: string | null;
+  hasClientSecret?: boolean;
   certId?: number | null;
   configureUrl?: string | null;
   authEndpoint?: string | null;

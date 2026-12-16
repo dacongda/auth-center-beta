@@ -38,6 +38,10 @@ export function removeProviderApi(params: { id: number }) {
   return http.delete<void>('/provider', { params });
 }
 
+export function testCaptchaApi(data: { provider: Provider; captchaId: string; code: string }) {
+  return http.post<void>('/provider/testCaptcha', data);
+}
+
 /** 测试邮件服务配置 */
 export function testSendEmailApi(data: Record<string, unknown>) {
   return http.post<void>('/provider/testSendEmail', data);
