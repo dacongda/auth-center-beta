@@ -37,6 +37,7 @@ namespace AuthCenter.Controllers
         private readonly IDistributedCache _cache = cache;
         private readonly AuthCenterDbContext _authCenterDbContext = authCenterDbContext;
         private readonly IConfiguration _configuration = configuration;
+        private const string RoleDenied = "当前账号角色无权登录此应用";
         private string RequestUrl => ControllerUtils.GetFrontUrl(_configuration, Request);
 
         [HttpPost("login", Name = "Login")]
@@ -83,8 +84,10 @@ namespace AuthCenter.Controllers
                 curApplication = await _authCenterDbContext.Application.Include(app => app.Cert)
                     .FirstOrDefaultAsync(app => app.Id == userObj.LoginApplication);
                 if (curApplication is null || !UserInGroup(dbUser!, group)
-                    || (loginUser.Type != "login" && !curApplication.GroupIds.Contains(group.Id)))
+                    || (loginUser.Type == "login" ? group.DefaultApplicationId != curApplication.Id : !curApplication.GroupIds.Contains(group.Id)))
                     return JSONResult.ResponseError("应用或用户所属组织已变更");
+                if (!await PrepareLoginRolesAsync(loginUser.Type, curApplication, dbUser!))
+                    return JSONResult.ResponseError(RoleDenied);
                 var attemptKey = $"HuiPass:MfaAttempts:{HttpContext.Session.Id}:{loginUser.CaptchaId}";
                 var attempt = (long)await redis.ScriptEvaluateAsync(
                     "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],300) end; return n", [attemptKey]);
@@ -274,6 +277,10 @@ namespace AuthCenter.Controllers
                 await _authCenterDbContext.User.Where(u => u.Id == user.Id && u.SecurityStamp == user.SecurityStamp)
                     .ExecuteUpdateAsync(s => s.SetProperty(u => u.ForzenLoginUntil, (DateTime?)null));
 
+            // Check after the first factor, before issuing a challenge, accepting MFA trust or creating a session.
+            if (!await PrepareLoginRolesAsync(loginUser.Type, curApplication, user))
+                return JSONResult.ResponseError(RoleDenied);
+
             // If user enable MFA, check mfa
             if ((user.EnableEmailMfa || user.EnablePhoneMfa || user.EnableTotpMfa) && loginUser.LoginMethod != "Passkey")
             {
@@ -333,6 +340,15 @@ namespace AuthCenter.Controllers
         }
 
         private static bool UserInGroup(User user, Group group) => GroupHierarchy.RootId(user) == group.Id;
+
+        private async Task<bool> PrepareLoginRolesAsync(string type, Application app, User user)
+        {
+            // A console sign-in uses the group's default application and produces no protocol claims.
+            if (type == "login") return await ApplicationRolePolicy.MatchesRulesAsync(_authCenterDbContext, app, user);
+            if (await ApplicationRolePolicy.AuthorizedRolesAsync(_authCenterDbContext, app, user) is not { } roles) return false;
+            user.Roles = roles;
+            return true;
+        }
 
         private string GetLoginBinding(LoginUser request)
         {
@@ -428,13 +444,6 @@ namespace AuthCenter.Controllers
                         AccessToken = accessToken
                     });
             }
-
-            if (user.Group is null)
-            {
-                user.Group = await _authCenterDbContext.Group.FindAsync(user.GroupId);
-            }
-
-            user.Roles = await AccountSecurity.EffectiveRolesAsync(_authCenterDbContext, user);
 
             if (loginUser.Type == "oauth")
             {
@@ -825,7 +834,8 @@ namespace AuthCenter.Controllers
             if (!string.IsNullOrEmpty(request.VerifyId))
             {
                 var challenge = ReadTicket(await _cache.GetStringAsync($"mfa:verify:{HttpContext.Session.Id}:{request.VerifyId}"));
-                var user = challenge is null ? null : await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == challenge.Id);
+                var user = challenge is null ? null : await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group)
+                    .FirstOrDefaultAsync(u => u.Id == challenge.Id);
                 if (!MfaPolicy.IsCurrent(challenge, user) || !challenge!.AllowedMfa.Contains(type)
                     || !MfaPolicy.AllowedFactors(user!, challenge.FirstFactor).Contains(type))
                     return JSONResult.ResponseError("验证Id错误或此因素未启用");
@@ -855,9 +865,12 @@ namespace AuthCenter.Controllers
                     .Where(UserLookupRules.ByAlias(destination)).Take(2).ToListAsync());
                 if (currentUser is null || !UserLookupRules.MatchesCodeDestination(currentUser, destination, type) || currentUser.IsForbidden
                     || !UserLookupRules.AllowsLoginCode(app, type)
-                    || !LoginApplicationRoute.AllowsUser(app, currentUser))
+                    || !LoginApplicationRoute.AllowsUser(app, currentUser)
+                    || !await ApplicationRolePolicy.MatchesRulesAsync(_authCenterDbContext, app, currentUser))
                     return JSONResult.ResponseError("用户不可用或不允许验证码登录");
             }
+            if (purpose == "Mfa" && !await ApplicationRolePolicy.MatchesRulesAsync(_authCenterDbContext, app, currentUser!))
+                return JSONResult.ResponseError(RoleDenied);
             if (purpose == "Register") currentUser = null;
             var captchaError = VerifyCaptchaCode(app, request.CaptchaId, request.CaptchaCode, true);
             if (captchaError != "") return JSONResult.ResponseError(captchaError);

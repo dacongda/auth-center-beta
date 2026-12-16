@@ -2,6 +2,7 @@
 import type {
   ApplicationDetail,
   Group,
+  GroupRoleRule,
   LoginFormSetting as LoginFormSettingModel,
 } from '@/types/models';
 
@@ -11,7 +12,10 @@ import { useRoute, useRouter } from 'vue-router';
 import {
   NButton,
   NCard,
+  NCheckbox,
+  NCheckboxGroup,
   NDynamicInput,
+  NFlex,
   NForm,
   NFormItem,
   NGrid,
@@ -26,6 +30,7 @@ import {
   NSwitch,
   NTabPane,
   NTabs,
+  NText,
   NTreeSelect,
   useMessage,
 } from 'naive-ui';
@@ -52,8 +57,9 @@ import {
 import { t } from '@/locales';
 import { usePreferencesStore } from '@/stores/preferences';
 import { useUserStore } from '@/stores/user';
+import { RoleEnum } from '@/types/user';
 import { parseColor, toHslString } from '@/utils/color';
-import { getFlatGroupTree } from '@/utils/group';
+import { businessRoles, getFlatGroupTree, getInheritedRoles, isBusinessRole } from '@/utils/group';
 
 import {
   getLoginMethod,
@@ -82,6 +88,7 @@ const appId = computed(() => (route.params.id ? Number(route.params.id) : null))
 const certOptions = ref<Record<string, any>[]>([]);
 const providerOptions = ref<Record<string, any>[]>([]);
 const groupTree = ref<Group[]>([]);
+const groupRoleOptions = ref<Record<number, string[]>>({});
 
 /** 认证链接页签里选择的登入群组 */
 const linkGroupName = ref<null | string>(null);
@@ -116,6 +123,7 @@ function createEmptyApplication(): ApplicationDetail {
     failLoginLimit: 5,
     faviconUrl: '/AuthCenterWideLogo.svg',
     groupIds: [],
+    groupRoleRules: [],
     id: 0,
     loginFormSetting: createDefaultLoginFormSetting(),
     loginMethods: [
@@ -171,7 +179,7 @@ watch([appId, retryCount], async ([id], _previous, onCleanup) => {
   }
 
   try {
-    const [groups, { providers, certs }, detail] = await Promise.all([
+    const [groups, { providers, certs, groupMemberRoles }, detail] = await Promise.all([
       getGroupTreeApi(userStore.managementGroupId),
       getApplicationOptionsApi(),
       id ? getApplicationApi({ id }) : null,
@@ -194,6 +202,12 @@ watch([appId, retryCount], async ([id], _previous, onCleanup) => {
       data.clientSecret = crypto.randomUUID().replaceAll('-', '');
       if (certs?.[0]?.id) data.certId = Number(certs[0].id);
     }
+    // Keep saved roles selectable even if their last holder has since left the group.
+    const options = { ...groupMemberRoles };
+    for (const { groupId, roles } of data.groupRoleRules ?? []) {
+      options[groupId] = [...(options[groupId] ?? []), ...roles];
+    }
+    groupRoleOptions.value = options;
     acceptApplication(data, resolveLoginConfig({ application: data }).config);
     ready.value = true;
   } catch {
@@ -231,6 +245,18 @@ function sanitizeForSubmit(form: ApplicationDetail): null | string {
       return t('applications.validation.groupsRequired');
     }
   }
+  // 筛选开启时，空列表明确表示禁止登录，不能丢弃该群组的规则。
+  const selected = new Set(form.groupIds);
+  form.groupRoleRules = (form.groupRoleRules ?? []).filter(({ groupId }) => selected.has(groupId));
+  for (const rule of form.groupRoleRules) {
+    const roles = [...new Set(rule.roles.map((role) => role.trim()))];
+    if (roles.some((role) => role !== RoleEnum.ADMIN && role !== RoleEnum.USER && !isBusinessRole(role))) {
+      const group = groupRoleRows.value.find(({ id }) => id === rule.groupId)?.name ?? rule.groupId;
+      return t('applications.validation.groupRoleInvalid', { group });
+    }
+    rule.roles = roles;
+  }
+
   // 1) 签名证书必填（后端 CertId 是非空 int）
   if (form.certId == null || Number(form.certId) <= 0) {
     return t('applications.validation.certificateRequired');
@@ -445,6 +471,49 @@ const groupTreeOptions = computed(() =>
   }),
 );
 
+/** 直属成员的个人角色按组隔离；仅默认业务角色沿群组路径继承。 */
+const groupRoleRows = computed(() => {
+  const selected = new Set(form.value.groupIds);
+  const rules = new Map((form.value.groupRoleRules ?? []).map((rule) => [rule.groupId, rule]));
+  const rows: {
+    id: number;
+    name: string;
+    inheritedFrom?: string;
+    rule?: GroupRoleRule;
+    options: string[];
+  }[] = [];
+
+  function visit(group: Group, ancestors: Group[], inheritedFrom?: string) {
+    const path = [...ancestors, group];
+    if (group.id && selected.has(group.id)) {
+      const rule = rules.get(group.id);
+      const local = groupRoleOptions.value[group.id] ?? [];
+      const roles = businessRoles([...getInheritedRoles(path), ...local]);
+      if (!group.parentId || local.includes(RoleEnum.ADMIN)) roles.push(RoleEnum.ADMIN);
+      roles.push(RoleEnum.USER);
+      rows.push({
+        id: group.id,
+        name: path.map((item) => item.name).join(' / '),
+        inheritedFrom,
+        rule,
+        options: roles,
+      });
+      if (rule) inheritedFrom = group.name;
+    }
+    group.children?.forEach((child) => visit(child, path, inheritedFrom));
+  }
+  groupTree.value.forEach((group) => visit(group, []));
+  return rows;
+});
+
+function setRoleFilter(groupId: number, roles: string[] | null) {
+  const rules = form.value.groupRoleRules ??= [];
+  const rule = rules.find((item) => item.groupId === groupId);
+  if (roles === null) form.value.groupRoleRules = rules.filter((item) => item.groupId !== groupId);
+  else if (rule) rule.roles = roles;
+  else rules.push({ groupId, roles });
+}
+
 /** 登入群组必须是顶级群组（后端拒绝 ParentId != 0 的群组，见 AuthController.Login） */
 const accessGroupOptions = computed(() =>
   (groupTree.value as any[])
@@ -570,7 +639,11 @@ const previewApplication = computed<ApplicationDetail>(() => {
                 <NFormItem :label="t('applications.form.basic.darkLogoPreview')">
                   <img v-if="loginConfig.brand.logoDark" :src="loginConfig.brand.logoDark" style="height: 50px" />
                 </NFormItem>
-                <NFormItem :label="t('applications.form.basic.availableGroups')" :required="!userStore.isPlatformAdmin">
+                <NFormItem
+                  :label="t('applications.form.basic.availableGroups')"
+                  :feedback="t('applications.form.basic.availableGroupsHint')"
+                  :required="!userStore.isPlatformAdmin"
+                >
                   <NTreeSelect
                     v-model:value="form.groupIds"
                     children-field="children"
@@ -580,6 +653,45 @@ const previewApplication = computed<ApplicationDetail>(() => {
                     multiple
                     :options="groupTreeOptions"
                   />
+                </NFormItem>
+                <NFormItem
+                  v-if="groupRoleRows.length"
+                  :label="t('applications.form.basic.roleFilter')"
+                  :feedback="t('applications.form.basic.roleFilterHint')"
+                >
+                  <div class="group-roles">
+                    <div
+                      v-for="{ id, name, rule, options, inheritedFrom } in groupRoleRows"
+                      :key="id"
+                      class="group-roles__row"
+                      role="group"
+                      :aria-label="name"
+                    >
+                      <NFlex align="center" :size="10">
+                        <NSwitch
+                          size="small"
+                          :aria-label="t('applications.form.basic.roleFilterLabel', { group: name })"
+                          :value="!!rule"
+                          @update:value="setRoleFilter(id, $event ? [] : null)"
+                        />
+                        <NText strong>{{ name }}</NText>
+                        <NText v-if="rule" :type="rule.roles.length ? 'success' : 'error'">
+                          {{ rule.roles.length ? t('applications.form.basic.roleFilterCount', { count: rule.roles.length }) : t('applications.form.basic.roleFilterBlocked') }}
+                        </NText>
+                        <span v-else class="app-hint">
+                          {{ inheritedFrom ? t('applications.form.basic.roleFilterInherited', { group: inheritedFrom }) : t('applications.form.basic.roleFilterNone') }}
+                        </span>
+                      </NFlex>
+                      <NCheckboxGroup
+                        :value="rule?.roles ?? []"
+                        @update:value="setRoleFilter(id, $event.map(String))"
+                      >
+                        <NFlex :size="[20, 8]">
+                          <NCheckbox v-for="role in options" :key="role" :value="role" :label="role" />
+                        </NFlex>
+                      </NCheckboxGroup>
+                    </div>
+                  </div>
                 </NFormItem>
               </NTabPane>
 
@@ -864,3 +976,20 @@ const previewApplication = computed<ApplicationDetail>(() => {
     </NGrid>
   </AppPage>
 </template>
+
+<style scoped>
+.group-roles {
+  width: 100%;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+}
+.group-roles__row {
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px;
+}
+.group-roles__row + .group-roles__row {
+  border-top: 1px solid var(--app-border);
+}
+</style>

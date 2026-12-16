@@ -139,6 +139,11 @@ export interface SamlAttribute {
   value?: string;
 }
 
+export interface GroupRoleRule {
+  groupId: number;
+  roles: string[];
+}
+
 export interface ApplicationDetail extends BaseModel {
   name?: string;
   displayName?: string;
@@ -153,6 +158,7 @@ export interface ApplicationDetail extends BaseModel {
   scopes?: string[];
   certId?: null | number;
   groupIds?: number[];
+  groupRoleRules?: GroupRoleRule[];
   redirectUrls?: string[];
   expiredSecond?: number;
   accessExpiredSecond?: number;

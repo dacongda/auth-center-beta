@@ -57,8 +57,9 @@ namespace AuthCenter.Handler
 
                 var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group)
                     .FirstOrDefaultAsync(u => u.Id == subject);
-                if (!AccountSecurity.IsCurrent(user, stamp) || !LoginApplicationRoute.AllowsUser(app, user!)) return Fail();
-                user!.Roles = await AccountSecurity.EffectiveRolesAsync(_authCenterDbContext, user);
+                if (!AccountSecurity.IsCurrent(user, stamp)
+                    || await ApplicationRolePolicy.AuthorizedRolesAsync(_authCenterDbContext, app, user!) is not { } roles) return Fail();
+                user!.Roles = roles;
                 user.LoginApplication = app.Id;
                 var claims = user.Roles.Select(role => new Claim(ClaimTypes.Role, role)).ToList();
                 claims.Add(new(ClaimTypes.NameIdentifier, user.Id));

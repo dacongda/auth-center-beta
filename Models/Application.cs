@@ -48,6 +48,14 @@ namespace AuthCenter.Models
         public string Rule { get; set; } = rule;
     }
 
+    public class GroupRoleRule
+    {
+        public int GroupId { get; set; }
+        // An explicit empty selection denies everyone; omitting the entire rule restores inheritance.
+        [JsonRequired]
+        public string[] Roles { get; set; } = [];
+    }
+
     public class LoginFormSettingItem
     {
         public string? Style { get; set; } = "";
@@ -116,6 +124,8 @@ namespace AuthCenter.Models
         [Required]
         public int CertId { get; set; }
         public int[] GroupIds { get; set; } = [];
+        // Omission on PUT preserves existing restrictions; an explicit [] clears them.
+        public List<GroupRoleRule>? GroupRoleRules { get; set; }
         public string[]? RedirectUrls { get; set; }
         public int ExpiredSecond { get; set; }
         public int AccessExpiredSecond { get; set; }

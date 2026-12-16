@@ -181,12 +181,12 @@ public class CasController(AuthCenterDbContext authCenterDbContext, IDistributed
         var user = await _authCenterDbContext.User.Include(u => u.Group).AsNoTracking()
             .FirstOrDefaultAsync(u => u.Id == subject);
         if (user is null || !AccountSecurity.IsCurrent(user, ticket.SecurityStamp)
-            || !LoginApplicationRoute.AllowsUser(application, user)) return null;
+            || await ApplicationRolePolicy.AuthorizedRolesAsync(_authCenterDbContext, application, user) is not { } roles) return null;
         var rootId = GroupHierarchy.RootId(user);
         if (!await _authCenterDbContext.Group.AnyAsync(g => g.Id == rootId && g.Name == ticket.GroupName && g.ParentId == 0))
             return null;
         // A reusable proxy grant can outlive changes to the group's default roles.
-        user.Roles = await AccountSecurity.EffectiveRolesAsync(_authCenterDbContext, user);
+        user.Roles = roles;
         if (ticket.CasToken.AuthenticationSuccess?.CasAttributes is { } attributes)
         {
             attributes.UserAttributes = user.GetMaskedUser();

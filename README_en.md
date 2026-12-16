@@ -103,7 +103,7 @@ Sign in to the admin console and create or edit an application with:
 
 - **Client ID** (also used for SAML/CAS routing) and **Client Secret** (server-side only, for token exchange, introspection, and authorized SSH public key reads)
 - **Allowed redirect URIs** (OAuth `redirect_uri`, SAML ACS, CAS `service`): exact matches by default. Use `https://example.com/*` only if every path on that origin is trusted. It does not include other schemes, ports or subdomains. Registering the exact callback already allows its origin to fetch Discovery and JWKS via CORS. UserInfo additionally checks the bearer token’s own client. See the [Grafana example](./docs/system-guide.md#41-单点登录协议oidc--saml--cas).
-- **Authorized groups**, **scopes**, and **signing certificate**
+- **Authorized groups**, **scopes**, and **signing certificate**. Optionally set a **sign-in role filter** per group. Any matching personal, inherited or system role qualifies. The closest group rule overrides its ancestors; without a rule, the group remains unrestricted.
 - **Login methods and external IdPs** (optional)
 
 ### 2. OAuth 2.0 / OIDC

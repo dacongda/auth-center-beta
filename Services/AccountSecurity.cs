@@ -35,22 +35,31 @@ public static class AccountSecurity
         .Where(role => !string.IsNullOrWhiteSpace(role))
         .Select(role => role.Trim()).Distinct(StringComparer.Ordinal).ToArray();
 
-    public static string[] BusinessRoles(IEnumerable<string>? roles) => NormalizeRoles(roles)
-        .Where(role => !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(role, "user", StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(role, ManagementScope.PlatformRole, StringComparison.OrdinalIgnoreCase)).ToArray();
+    internal static bool IsBusinessRole(string role) =>
+        !string.Equals(role, "admin", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(role, "user", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(role, ManagementScope.PlatformRole, StringComparison.OrdinalIgnoreCase);
+
+    public static string[] BusinessRoles(IEnumerable<string>? roles) =>
+        NormalizeRoles(roles).Where(IsBusinessRole).ToArray();
 
     public static string[] EffectiveRoles(User user, IEnumerable<string>? inheritedRoles = null) =>
         BusinessRoles((user.Roles ?? []).Concat(inheritedRoles ?? []))
             .Append(ManagementScope.For(user).IsAdmin ? "admin" : "user").ToArray();
 
+    internal static Task<List<Group>> RoleGroupsAsync(AuthCenterDbContext db, int groupId)
+    {
+        var ids = GroupHierarchy.AncestorIds(db, groupId);
+        return db.Group.AsNoTracking().Where(g => ids.Contains(g.Id)).OrderBy(g => g.Id)
+            .Select(g => new Group { Id = g.Id, Name = g.Name, ParentId = g.ParentId, DefaultRoles = g.DefaultRoles })
+            .ToListAsync();
+    }
+
     public static async Task<string[]> EffectiveRolesAsync(AuthCenterDbContext db, User user)
     {
         if (user.GroupId is not int groupId) return EffectiveRoles(user);
-        var ids = GroupHierarchy.AncestorIds(db, groupId);
-        var inherited = await db.Group.Where(g => ids.Contains(g.Id)).OrderBy(g => g.Id)
-            .Select(g => g.DefaultRoles).ToListAsync();
-        return EffectiveRoles(user, inherited.SelectMany(roles => roles));
+        var groups = await RoleGroupsAsync(db, groupId);
+        return EffectiveRoles(user, groups.SelectMany(g => g.DefaultRoles));
     }
 
     public static User Create(CreateUserRequest request) => new()

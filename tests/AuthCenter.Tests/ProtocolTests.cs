@@ -410,7 +410,7 @@ public class ProtocolTests
         Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json")
     };
 
-    private static (IDatabase Database, InMemoryRedis Fake) FakeDatabase()
+    internal static (IDatabase Database, InMemoryRedis Fake) FakeDatabase()
     {
         var database = DispatchProxy.Create<IDatabase, InMemoryRedis>();
         return (database, (InMemoryRedis)(object)database);
@@ -428,7 +428,7 @@ public class ProtocolTests
         }
     }
 
-    // Deliberately emulates only the two atomic script contracts. This is NOT an actual Redis integration test.
+    // Only login failure counter cleanup and the two atomic cache operations, not a real Redis instance.
     public class InMemoryRedis : DispatchProxy
     {
         private readonly object _gate = new();
@@ -441,6 +441,10 @@ public class ProtocolTests
         }
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            if (targetMethod?.Name == nameof(IDatabase.KeyDeleteAsync) && args?[0] is RedisKey key)
+            {
+                lock (_gate) return Task.FromResult(_data.Remove(key.ToString()));
+            }
             if (targetMethod?.Name != "ScriptEvaluateAsync" || args?[0] is not string script)
                 throw new NotSupportedException("Only offline atomic-cache scripts are supported");
             var physicalKey = ((RedisKey[])args[1]!)[0].ToString();

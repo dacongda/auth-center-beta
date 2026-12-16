@@ -9,6 +9,8 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
@@ -132,7 +134,11 @@ public sealed class OrganizationDatabaseTests
     [PostgresFact]
     public Task Upgrade_and_reparent_repair_descendants_and_dynamic_roles() => InSchema(async db =>
     {
-        db.Database.Migrate("20261213000100_UserSshKeyName");
+        // The live seeder reads today's Application columns. Build the historical schema without it.
+        var legacy = db.GetService<IMigrator>().GenerateScript(toMigration: "20261213000100_UserSshKeyName");
+        await using var command = db.Database.GetDbConnection().CreateCommand();
+        command.CommandText = legacy;
+        await command.ExecuteNonQueryAsync();
         db.Group.AddRange(Group(11, "A"), Group(12, "B"), Group(21, "dept", 11), Group(31, "team", 21),
             Group(41, "leaf", 31), Group(51, "orphan", 77), Group(61, "cycle1", 62), Group(62, "cycle2", 61));
         db.User.Add(Account("member", 41));
@@ -243,6 +249,15 @@ public sealed class OrganizationDatabaseTests
         Assert.False((await Authenticate("manager")).Succeeded);
         Assert.False((await Authenticate("child")).Succeeded);
         Assert.True((await Authenticate("admin")).Succeeded);
+
+        // Changing the application policy does not rotate the user's stamp. Check it on each request.
+        var app = await db.Application.SingleAsync();
+        app.GroupRoleRules = [new() { GroupId = 1, Roles = ["user"] }];
+        await db.SaveChangesAsync();
+        Assert.False((await Authenticate("admin")).Succeeded);
+        app.GroupRoleRules[0].Roles = ["admin"];
+        await db.SaveChangesAsync();
+        Assert.True((await Authenticate("admin")).Succeeded);
     });
 
     private static IFormCollection ImportForm(params string[] ids)
@@ -263,6 +278,80 @@ public sealed class OrganizationDatabaseTests
         var data = new MemoryStream(stream.ToArray());
         return new FormCollection([], new FormFileCollection { new FormFile(data, 0, data.Length, "file", "users.xlsx") });
     }
+
+    [PostgresFact]
+    public Task Role_choices_include_only_visible_direct_members_and_do_not_disclose_accounts() => InSchema(async db =>
+    {
+        db.Database.Migrate();
+        db.Group.AddRange(Group(11, "A"), Group(12, "B"), Group(21, "ops", 11));
+        var manager = Account("manager", 11, true);
+        manager.Roles = [" shared ", "admin", "root-only"];
+        var member = Account("member", 21);
+        member.Roles = ["shared", "ops-only", "ops-only", "User", "platform-admin"];
+        var outside = Account("outside", 12);
+        outside.Roles = ["foreign"];
+        var disabled = Account("disabled", 21);
+        disabled.IsForbidden = true;
+        db.User.AddRange(manager, member, outside, disabled);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var accounts = await db.User.AsNoTracking().Include(u => u.Group).ToDictionaryAsync(u => u.Id);
+        async Task<JsonElement> OptionsFor(string caller)
+        {
+            var apps = new ApplicationController(db) { ControllerContext = ConsoleFor(accounts[caller]) };
+            return JsonSerializer.SerializeToElement((await apps.Options()).data, JsonSerializerOptions.Web)
+                .GetProperty("groupMemberRoles");
+        }
+        var options = await OptionsFor("manager");
+        Assert.Equal(new[] { "root-only", "shared" }, options.GetProperty("11").Deserialize<string[]>());
+        Assert.Equal(new[] { "ops-only", "shared" }, options.GetProperty("21").Deserialize<string[]>());
+        Assert.False(options.TryGetProperty("12", out _));
+        Assert.Equal(new[] { "foreign" }, (await OptionsFor("admin")).GetProperty("12").Deserialize<string[]>());
+    });
+
+    [PostgresFact]
+    public Task Application_role_rules_round_trip_and_only_explicit_updates_remove_restrictions() => InSchema(async db =>
+    {
+        db.Database.Migrate();
+        db.Group.AddRange(Group(11, "A"), Group(12, "B"));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var admin = await db.User.AsNoTracking().Include(u => u.Group).SingleAsync();
+        var apps = new ApplicationController(db) { ControllerContext = ConsoleFor(admin) };
+        var client = App(0, 11, 12);
+        client.GroupRoleRules = [new() { GroupId = 11, Roles = [" audit ", "audit"] }, new() { GroupId = 12, Roles = ["sales"] }];
+        Assert.Equal(0, (await apps.Add(client)).code);
+        var id = client.Id;
+        async Task<Application> Reload()
+        {
+            db.ChangeTracker.Clear();
+            var json = JsonSerializer.Serialize((await apps.Get(id)).data, JsonSerializerOptions.Web);
+            return JsonSerializer.Deserialize<Application>(json, JsonSerializerOptions.Web)!;
+        }
+
+        var stored = await Reload();
+        Assert.Equal(new[] { "audit", "sales" }, stored.GroupRoleRules!.SelectMany(rule => rule.Roles));
+        stored.GroupIds = [11];
+        Assert.NotEqual(0, (await apps.Update(stored)).code); // explicit rule for unassigned group 12
+        stored.GroupRoleRules = null; // old client: retain rules only for the remaining groups
+        Assert.Equal(0, (await apps.Update(stored)).code);
+        stored = await Reload();
+        Assert.Equal(new[] { 11 }, stored.GroupIds);
+        Assert.Equal("password", Assert.Single(stored.LoginMethods).Name);
+        Assert.Equal("Captcha", Assert.Single(stored.ProviderItems).Type);
+        Assert.Equal(11, Assert.Single(stored.GroupRoleRules!).GroupId);
+        stored.GroupRoleRules = [new() { GroupId = 11, Roles = ["changed"] }];
+        Assert.Equal(0, (await apps.Update(stored)).code);
+        stored = await Reload();
+        Assert.Equal("changed", Assert.Single(Assert.Single(stored.GroupRoleRules!).Roles));
+        stored.GroupRoleRules![0].Roles = [];
+        Assert.Equal(0, (await apps.Update(stored)).code);
+        stored = await Reload();
+        Assert.Empty(Assert.Single(stored.GroupRoleRules!).Roles);
+        stored.GroupRoleRules = [];
+        Assert.Equal(0, (await apps.Update(stored)).code);
+        Assert.Empty((await Reload()).GroupRoleRules!);
+    });
 
     [PostgresFact]
     public Task Client_scope_protects_secrets_existing_and_proposed_assignments() => InSchema(async db =>

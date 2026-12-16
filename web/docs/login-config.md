@@ -43,8 +43,8 @@
 | --- | --- | --- | --- |
 | `mode` | `left \| center \| right` | `right` | 登录面板位置；`center` 不显示品牌区；`left`/`right` 互为镜像（品牌区与面板对调） |
 | `panelWidth` | number(240–2000) | `480` | 面板容器宽度（px） |
-| `panelGutter` | number(0–400) | `72` | 双栏时登录框距其所在侧边缘的距离（px）；左右互换时随登录框移动 |
-| `asideGutter` | number(0–400) | `112` | 双栏时 Logo 展示区距另一侧边缘的距离（px）；单栏时不生效 |
+| `panelGutter` | number(0–400) | `112` | 双栏时登录框距其所在侧边缘的距离（px）；左右互换时随登录框移动 |
+| `asideGutter` | number(0–400) | `152` | 双栏时 Logo 展示区距另一侧边缘的距离（px）；单栏时不生效 |
 | `panelMaxWidth` | number(200–1600) | `400` | 面板卡片最大宽度（px） |
 | `panelRadius` | number(0–80) | `12` | 面板圆角（px） |
 | `panelPadding` | number(0–120) | `26` | 面板内边距（px） |

@@ -59,8 +59,16 @@ namespace AuthCenter.Controllers
         public async Task<JSONResult> Options()
         {
             var (certs, providers) = await AvailableReferences();
+            // Fetch unique role names per direct group, not the accounts that hold them.
+            var memberRoles = await (from user in Scope.Users(db)
+                                     where user.GroupId.HasValue && !user.IsForbidden
+                                     from role in user.Roles
+                                     select new { GroupId = user.GroupId!.Value, Role = role })
+                .Distinct().ToListAsync();
             return JSONResult.ResponseOk(new
             {
+                groupMemberRoles = memberRoles.GroupBy(row => row.GroupId).ToDictionary(group => group.Key,
+                    group => AccountSecurity.BusinessRoles(group.Select(row => row.Role)).Order(StringComparer.Ordinal)),
                 certs = await certs.OrderBy(c => c.Id).Select(c => new { c.Id, c.Name, c.CryptoAlgorithm }).ToListAsync(),
                 providers = await providers.OrderBy(p => p.Id)
                     .Select(p => new { p.Id, p.Name, p.DisplayName, p.FaviconUrl, p.Type, p.SubType }).ToListAsync()
@@ -87,17 +95,23 @@ namespace AuthCenter.Controllers
             // Check the persisted client before looking at the proposed group assignment. A concurrent
             // reassignment must not turn an authorized update into a write to a now-shared client.
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+            var ids = (application.GroupIds ?? []).Distinct().ToArray();
+            Application? stored = null;
             if (!create)
             {
-                var stored = await Applications.Where(a => a.Id == application.Id).Select(a => new { a.CreatedAt }).SingleOrDefaultAsync();
+                stored = await scope.Applications(db).SingleOrDefaultAsync(a => a.Id == application.Id);
                 if (stored == null) return JSONResult.ResponseError("无此应用");
                 application.CreatedAt = stored.CreatedAt;
+                application.GroupRoleRules ??= stored.GroupRoleRules?.Where(rule => ids.Contains(rule.GroupId)).ToList();
             }
 
-            var ids = (application.GroupIds ?? []).Distinct().ToArray();
             if ((!scope.IsPlatform && ids.Length == 0) || await scope.Groups(db).CountAsync(g => ids.Contains(g.Id)) != ids.Length)
                 return JSONResult.ResponseError("请选择有管理权限的群组");
             application.GroupIds = ids;
+            application.GroupRoleRules ??= [];
+            if (ApplicationRolePolicy.NormalizeRules(application) is { } error)
+                return JSONResult.ResponseError(error);
+
             if (!scope.IsPlatform)
             {
                 var (certs, providers) = await AvailableReferences();
@@ -110,8 +124,20 @@ namespace AuthCenter.Controllers
 
             if (create) application.CreatedAt = DateTime.UtcNow;
             application.UpdatedAt = DateTime.UtcNow;
-            if (create) db.Application.Add(application);
-            else db.Application.Update(application);
+            if (stored is null) db.Application.Add(application);
+            else
+            {
+                // Track the original JSON collections so EF can replace or clear them without
+                // attaching detached items whose ordinal keys aren't part of the HTTP payload.
+                db.Entry(stored).CurrentValues.SetValues(application);
+                stored.GroupRoleRules = application.GroupRoleRules;
+                stored.LoginMethods = application.LoginMethods;
+                stored.LoginFormSetting = application.LoginFormSetting;
+                stored.ProviderItems = application.ProviderItems;
+                stored.SamlRedirects = application.SamlRedirects;
+                stored.SamlAttributes = application.SamlAttributes;
+                stored.Theme = application.Theme;
+            }
             try
             {
                 await db.SaveChangesAsync();

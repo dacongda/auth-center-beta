@@ -1,4 +1,5 @@
 using AuthCenter.Data;
+using AuthCenter.Models;
 using AuthCenter.Services;
 using AuthCenter.ViewModels.Request;
 using Microsoft.AspNetCore.Authentication;
@@ -37,12 +38,20 @@ namespace AuthCenter.Handler
             // No fallback to a username-only legacy cache: it has no account-generation binding.
             if (cached is null || string.IsNullOrWhiteSpace(cached.Id) || string.IsNullOrWhiteSpace(cached.SecurityStamp))
                 return AuthenticateResult.Fail("token无效，请重新登录");
-            var dbUser = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group)
-                .FirstOrDefaultAsync(u => u.Id == cached.Id);
-            if (!AccountSecurity.IsCurrent(dbUser, cached.SecurityStamp))
+            var current = await (from u in _authCenterDbContext.User.AsNoTracking().Include(u => u.Group)
+                                 from app in _authCenterDbContext.Application.AsNoTracking()
+                                 where u.Id == cached.Id && app.Id == cached.LoginApplication
+                                 select new
+                                 {
+                                     User = u,
+                                     App = new Application { GroupIds = app.GroupIds, GroupRoleRules = app.GroupRoleRules }
+                                 }).FirstOrDefaultAsync();
+            if (current is null || !AccountSecurity.IsCurrent(current.User, cached.SecurityStamp)
+                || !await ApplicationRolePolicy.MatchesRulesAsync(_authCenterDbContext, current.App, current.User))
                 return AuthenticateResult.Fail("用户已禁用或登录已失效，请重新登录");
 
-            dbUser!.LoginApplication = cached.LoginApplication;
+            var dbUser = current.User;
+            dbUser.LoginApplication = cached.LoginApplication;
             var identity = new ClaimsIdentity(new[]
             {
                 new Claim(ClaimTypes.NameIdentifier, dbUser.Id),

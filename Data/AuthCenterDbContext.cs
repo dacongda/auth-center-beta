@@ -119,6 +119,9 @@ namespace AuthCenter.Data
                     builder.WithOwner().HasForeignKey(f => f.FakeId);
                 });
 
+            modelBuilder.Entity<Application>()
+                .OwnsMany(e => e.GroupRoleRules, builder => builder.ToJson());
+
             modelBuilder.Entity<Provider>()
                 .OwnsOne(e => e.UserInfoMap, builder =>
                 {

@@ -785,6 +785,33 @@ namespace AuthCenter.Migrations
                                 .HasConstraintName("fk_application_application_id");
                         });
 
+                    b.OwnsMany("AuthCenter.Models.GroupRoleRule", "GroupRoleRules", b1 =>
+                        {
+                            b1.Property<int>("ApplicationId")
+                                .HasColumnType("integer");
+
+                            b1.Property<int>("__synthesizedOrdinal")
+                                .ValueGeneratedOnAdd()
+                                .HasColumnType("integer");
+
+                            b1.Property<int>("GroupId")
+                                .HasColumnType("integer");
+
+                            b1.PrimitiveCollection<string[]>("Roles")
+                                .IsRequired()
+                                .HasColumnType("text[]");
+
+                            b1.HasKey("ApplicationId", "__synthesizedOrdinal");
+
+                            b1.ToTable("application");
+
+                            b1.ToJson("group_role_rules");
+
+                            b1.WithOwner()
+                                .HasForeignKey("ApplicationId")
+                                .HasConstraintName("fk_application_application_id");
+                        });
+
                     b.OwnsOne("AuthCenter.Models.LoginFormSetting", "LoginFormSetting", b1 =>
                         {
                             b1.Property<int>("ApplicationId")
@@ -1058,6 +1085,8 @@ namespace AuthCenter.Migrations
                         });
 
                     b.Navigation("Cert");
+
+                    b.Navigation("GroupRoleRules");
 
                     b.Navigation("LoginFormSetting")
                         .IsRequired();

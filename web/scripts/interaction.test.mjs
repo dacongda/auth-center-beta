@@ -225,18 +225,103 @@ test('Organization application forms use safe options and require at least one l
   assert.ok(!calls.some(c => c.key === 'application' && c.method === 'POST'));
   await picker.click();
   await menu.getByText('ops', { exact: true }).click();
+  await page.getByText(/仅选择子群组不会授予登录权限/).waitFor();
   const body = await capture('application', () => button('提交').click());
   assert.deepEqual(body.groupIds, [8]);
+  assert.deepEqual(body.groupRoleRules, []);
   assert.equal(body.certId, 1);
   await page.waitForURL(origin + '/auth-safe/application');
   api.application.groupIds = [7, 99]; // stale detail includes a group no longer in this organization
+  api.application.groupRoleRules = [{ groupId: 99, roles: ['foreign-role'] }];
+  api['group/getgrouptree'].push({ id: 99, name: 'other-organization', parentId: 0 });
   await go('/auth-safe/edit-application/1');
   await picker.getByText('team', { exact: true }).waitFor();
+  assert.doesNotMatch(await page.locator('.n-form').innerText(), /other-organization|foreign-role/);
   await button('提交').click();
   await page.getByText(/请至少选择一个群组/).waitFor();
   assert.ok(!calls.some(c => c.key === 'application' && c.method === 'PUT'));
   assert.equal(calls.filter(c => c.key === 'application/options').length, 2);
   assert.ok(!calls.some(c => /^(cert|provider)\//.test(c.key)));
+});
+
+test('Application creation lists each group’s own member roles and inherited defaults separately', async t => {
+  const { api, login, page, button, capture, calls } = await fixture(t);
+  organization(api);
+  api['group/getgrouptree'][0].children.push({ id: 9, parentId: 7, name: 'finance', defaultRoles: ['payroll'] });
+  api['application/options'].groupMemberRoles = { 7: ['team-only', 'reports'], 8: ['Personal'], 9: ['finance-only'] };
+  await login('/auth-safe/add-application');
+  await page.locator('.n-form input:visible').first().fill('Scoped');
+  const team = page.getByRole('group', { name: 'team', exact: true });
+  const ops = page.getByRole('group', { name: 'team / ops', exact: true });
+  await team.getByText('不限角色').waitFor();
+  await page.locator('.n-tree-select').click();
+  await page.locator('.n-tree-select-menu').getByText('ops', { exact: true }).click();
+  await page.keyboard.press('Escape');
+  const choices = async group => (await group.getByRole('checkbox').allTextContents()).map(label => label.trim());
+  assert.deepEqual(await choices(team), ['reports', 'team-only', 'admin', 'user']);
+  assert.deepEqual(await choices(ops), ['reports', 'audit', 'Personal', 'user']);
+  await team.getByRole('checkbox', { name: 'admin' }).click();
+  await ops.getByText('继承「team」的规则').waitFor();
+  await ops.getByRole('checkbox', { name: 'audit' }).click();
+  await ops.getByRole('checkbox', { name: 'Personal' }).click();
+  const body = await capture('application', () => button('提交').click());
+  assert.deepEqual(body.groupIds, [7, 8]);
+  assert.deepEqual(body.groupRoleRules, [
+    { groupId: 7, roles: ['admin'] }, { groupId: 8, roles: ['audit', 'Personal'] },
+  ]);
+  assert.ok(!calls.some(c => c.key === 'user/list'));
+});
+
+test('Application role filters reset to the last save, drop deselected groups and clear explicitly', async t => {
+  const { app, login, page, button, capture } = await fixture(t);
+  app.groupIds = [1, 2];
+  app.groupRoleRules = [{ groupId: 1, roles: ['user'] }, { groupId: 2, roles: ['Editor'] }];
+  await login('/auth-safe/edit-application/1');
+  const root = page.getByRole('group', { name: 'built-in', exact: true });
+  const child = page.getByRole('group', { name: 'built-in / child', exact: true });
+  await root.getByRole('checkbox', { name: 'user', checked: true }).waitFor();
+  await child.getByRole('checkbox', { name: 'Editor', checked: true }).waitFor();
+  await child.getByRole('switch').click();
+  await child.getByText('继承「built-in」的规则').waitFor();
+  await button('重置').click();
+  await child.getByRole('checkbox', { name: 'Editor', checked: true }).waitFor();
+  await page.locator('.n-tree-select').click();
+  await page.locator('.n-tree-select-menu').getByText('child', { exact: true }).click();
+  await page.keyboard.press('Escape');
+  await child.waitFor({ state: 'hidden' });
+  const saved = await capture('application', () => button('提交').click());
+  assert.deepEqual(saved.groupIds, [1]);
+  assert.deepEqual(saved.groupRoleRules, [app.groupRoleRules[0]]);
+  await page.getByText('保存成功', { exact: true }).waitFor();
+  await root.getByRole('switch').click();
+  await button('重置').click();
+  await root.getByRole('checkbox', { name: 'user', checked: true }).waitFor();
+  assert.equal(await child.count(), 0);
+  await root.getByRole('switch').click();
+  const cleared = await capture('application', () => button('提交').click());
+  assert.deepEqual(cleared.groupRoleRules, []);
+});
+
+test('Same-named roles in different groups are independent; clearing the last check denies that group', async t => {
+  const { app, api, login, page, button, capture } = await fixture(t);
+  app.groupIds = [1, 3];
+  api['group/getgrouptree'].push({ id: 3, name: 'other', parentId: 0 });
+  api['application/options'].groupMemberRoles = { 1: ['editor'], 3: ['editor', 'auditor'] };
+  await login('/auth-safe/edit-application/1');
+  const row = page.getByRole('group', { name: 'built-in', exact: true });
+  const other = page.getByRole('group', { name: 'other', exact: true });
+  await row.getByText('不限角色').waitFor();
+  await row.getByRole('checkbox', { name: 'editor' }).click();
+  await other.getByRole('checkbox', { name: 'editor', checked: false }).waitFor();
+  await other.getByRole('checkbox', { name: 'auditor' }).click();
+  const saved = await capture('application', () => button('提交').click());
+  assert.deepEqual(saved.groupRoleRules, [{ groupId: 1, roles: ['editor'] }, { groupId: 3, roles: ['auditor'] }]);
+  await page.getByText('保存成功', { exact: true }).waitFor();
+  await other.getByRole('checkbox', { name: 'auditor' }).click();
+  await other.getByText('未勾选角色，禁止登录').waitFor();
+  await row.getByRole('checkbox', { name: 'editor', checked: true }).waitFor();
+  const blocked = await capture('application', () => button('提交').click());
+  assert.deepEqual(blocked.groupRoleRules, [{ groupId: 1, roles: ['editor'] }, { groupId: 3, roles: [] }]);
 });
 
 test('Non-root users cannot gain management access via profile flags or business roles', async t => {

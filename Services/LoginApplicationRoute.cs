@@ -5,6 +5,7 @@ namespace AuthCenter.Services;
 /// <summary>Resolve login organizations. Token and login requests always use the exact client ID.</summary>
 public static class LoginApplicationRoute
 {
+    // Organization membership only. Sign-in and protocol grants also require ApplicationRolePolicy.
     public static bool AllowsUser(Application app, User user) =>
         GroupHierarchy.RootId(user) is int rootId && app.GroupIds.Contains(rootId);
 

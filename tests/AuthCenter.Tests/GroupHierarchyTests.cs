@@ -186,6 +186,7 @@ public sealed class GroupHierarchyTests
     {
         var org = new Group { Name = "alpha", DisplayName = "Alpha", DefaultRoles = ["private-role"], DisableSignup = true };
         var app = new Application { Name = "brand", ClientSecret = "secret", GroupIds = [1, 2], EnableAuthorizeConfirm = true };
+        app.GroupRoleRules = [new() { GroupId = 1, Roles = ["private-role"] }];
         List<Group>? choices = multiple ? [org, Node(2, "beta")] : null;
         var method = typeof(GroupController).GetMethod("LoginContext", BindingFlags.NonPublic | BindingFlags.Instance)!;
         using var db = OfflineDb();
@@ -199,6 +200,8 @@ public sealed class GroupHierarchyTests
         Assert.True(application.GetProperty("enableAuthorizeConfirm").GetBoolean());
         Assert.False(application.TryGetProperty("clientSecret", out _));
         Assert.False(application.TryGetProperty("groupIds", out _));
+        Assert.False(application.TryGetProperty("groupRoleRules", out _));
+        Assert.DoesNotContain("private-role", data.GetRawText());
         Assert.DoesNotContain("defaultRoles", data.GetRawText());
         Assert.DoesNotContain("parentChain", data.GetRawText());
         Assert.DoesNotContain("allowBulkSshKeys", data.GetRawText());

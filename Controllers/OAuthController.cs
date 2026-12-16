@@ -73,10 +73,11 @@ namespace AuthCenter.Controllers
             // Never authorize from a cached User snapshot: deletion, disabling and stamp rotation invalidate the grant.
             var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group)
                 .FirstOrDefaultAsync(u => u.Id == grant.UserId);
-            if (user is null || !OAuthCodeRules.ValidateSubject(grant, user) || !LoginApplicationRoute.AllowsUser(app, user))
+            if (user is null || !OAuthCodeRules.ValidateSubject(grant, user)
+                || await ApplicationRolePolicy.AuthorizedRolesAsync(_authCenterDbContext, app, user) is not { } roles)
                 return OAuthError("invalid_grant", "authorization is no longer valid");
 
-            user.Roles = await AccountSecurity.EffectiveRolesAsync(_authCenterDbContext, user);
+            user.Roles = roles;
 
             var tokenPack = TokenUtil.GenerateCodeToken(code, app.Cert, user, app, RequestUrl, grant.Scope, grant.Nonce);
             // Compare-and-delete is one Redis operation; parallel requests cannot both issue a token.
@@ -126,7 +127,8 @@ namespace AuthCenter.Controllers
                 var userId = claims.FindFirstValue("sub");
                 var stamp = claims.FindFirstValue("security_stamp");
                 var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group).FirstOrDefaultAsync(u => u.Id == userId);
-                if (app is null || !AccountSecurity.IsCurrent(user, stamp) || !LoginApplicationRoute.AllowsUser(app, user!))
+                if (app is null || !AccountSecurity.IsCurrent(user, stamp) || !LoginApplicationRoute.AllowsUser(app, user!)
+                    || !await ApplicationRolePolicy.MatchesRulesAsync(_authCenterDbContext, app, user!))
                     return Json(new { active = false });
 
                 var tokenObj = new JwtSecurityToken(token);

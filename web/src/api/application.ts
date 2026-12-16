@@ -18,7 +18,11 @@ export function getApplicationApi(params: { id: number }) {
 
 /** 应用表单的只读候选项，不需要证书或身份提供者的管理权限。 */
 export function getApplicationOptionsApi() {
-  return http.get<{ certs: CertOption[]; providers: ProviderOption[] }>('/application/options');
+  return http.get<{
+    certs: CertOption[];
+    groupMemberRoles?: Record<number, string[]>;
+    providers: ProviderOption[];
+  }>('/application/options');
 }
 
 /** 按群组查询应用 */

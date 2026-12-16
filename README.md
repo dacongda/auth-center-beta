@@ -103,7 +103,7 @@ docker compose ps
 
 - **Client ID**（也是 SAML / CAS 路由标识）和 **Client Secret**（仅在应用服务端使用，用于令牌交换、校验及授权范围内的 SSH 公钥读取）
 - **允许的回调地址**（OAuth `redirect_uri`、SAML ACS 与 CAS `service`）：默认精确匹配。整站可信时可登记 `https://example.com/*`，仅放行同协议、主机和端口下的路径。发现文档和公钥集按登记地址的来源开放跨域读取，无需通配符。详见 [Grafana 接入及跨域规则](./docs/system-guide.md#41-单点登录协议oidc--saml--cas)。
-- **允许登录的群组**、**作用域（Scopes）**与**签名证书**
+- **允许登录的群组**、**作用域（Scopes）**与**签名证书**。还可按群组设置[登录角色筛选](./docs/system-guide.md#31-群组角色与应用授权)，用户的有效角色命中任一项即可。
 - **登录方式及外部身份源**（可选）
 
 ### 2. OAuth 2.0 / OIDC

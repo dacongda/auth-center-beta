@@ -106,6 +106,10 @@ public sealed class OidcCorsTests
         Allowed(own, Dash);
         using var unrelated = await Request(UserInfo, Other, token: token);
         Assert.False(unrelated.Headers.Contains("Access-Control-Allow-Origin"));
+        app.GroupRoleRules = [new() { GroupId = user.GroupId!.Value, Roles = ["restricted"] }];
+        await db.SaveChangesAsync();
+        using var restricted = await Request(UserInfo, Dash, token: token);
+        Assert.Equal(HttpStatusCode.Unauthorized, restricted.StatusCode);
         app.RedirectUrls = [];
         await db.SaveChangesAsync();
         using var removed = await Request(Discovery, Dash);
