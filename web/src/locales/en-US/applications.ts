@@ -48,7 +48,7 @@ const enUS: typeof zhCN = {
         availableGroups: 'Available groups',
         availableGroupsHint: 'For access through regular groups, select the user’s top-level group. Selecting a subgroup alone does not grant access.',
         availableVirtualGroups: 'Available virtual groups',
-        availableVirtualGroupsHint: 'Users can sign in if they meet the regular group rules or belong to any selected virtual group, regardless of role. Clear the groups above to allow only virtual group members.',
+        availableVirtualGroupsHint: 'Members of selected virtual groups can sign in regardless of regular group role filters. The app can also read their SSH public keys. Enable bulk access per virtual group. Clear the groups above to allow only virtual group members.',
         darkLogo: 'Dark logo URL',
         darkLogoPreview: 'Dark logo preview',
         displayName: 'Display name',

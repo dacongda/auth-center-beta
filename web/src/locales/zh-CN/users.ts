@@ -42,6 +42,7 @@ export default {
   },
   virtualGroups: {
     add: '添加虚拟群组',
+    bulkSshKeysHint: '开启后，获授权的应用可批量读取本虚拟群组成员的 SSH 公钥。关闭时须指定用户 ID。此设置与普通群组相互独立。',
     deleteConfirm: '确定删除虚拟群组「{name}」？不会删除成员账号。',
     description: '可从同一组织的不同子群组选择成员。每人可加入多个虚拟群组，原有归属不变。虚拟群组不继承上级角色。',
     edit: '编辑虚拟群组',

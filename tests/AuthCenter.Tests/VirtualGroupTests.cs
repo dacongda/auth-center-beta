@@ -2,6 +2,7 @@ using AuthCenter.Controllers;
 using AuthCenter.Data;
 using AuthCenter.Models;
 using AuthCenter.Services;
+using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -202,6 +203,89 @@ public class VirtualGroupTests
         Assert.Equal(0, (await controller.Update(new() { Id = "alice", Name = "Alice", GroupId = 20 })).code);
         Assert.Empty(await Memberships("alice"));
         Assert.Equal(0, (await groups.Delete(id)).code);
+    });
+
+    private static SshKeysController SshClient(AuthCenterDbContext db, Application app)
+    {
+        var http = new DefaultHttpContext();
+        http.Items["application"] = app;
+        return new SshKeysController(db) { ControllerContext = new() { HttpContext = http } };
+    }
+
+    private static JsonElement KeyPage(IActionResult result) => JsonSerializer.SerializeToElement(
+        Assert.IsType<JSONResult>(Assert.IsType<OkObjectResult>(result).Value).data, JsonSerializerOptions.Web);
+
+    [PostgresFact]
+    public Task Virtual_ssh_grants_are_exact_and_bulk_access_is_opt_in() => InSchema(async db =>
+    {
+        var users = await Seed(db);
+        var groups = new VirtualGroupController(db) { ControllerContext = ConsoleFor(users["manager"]) };
+        Assert.Equal(0, (await groups.Add(new(0, "project", 10, ["alice"]))).code);
+        Assert.Equal(0, (await groups.Add(new(0, "other-project", 10, ["alice"], true))).code);
+        var ids = await db.VirtualGroups.ToDictionaryAsync(g => g.Name, g => g.Id);
+        var id = ids["project"];
+        var ssh = SshClient(db, new Application { VirtualGroupIds = [id] });
+        var regular = SshClient(db, new Application { GroupIds = [10] });
+        db.UserSshKeys.Add(new() { UserId = "alice", PublicKey = "alice-key", Fingerprint = "fp" });
+        await db.SaveChangesAsync();
+
+        // Neither the physical tree nor another grant for the same member confers access.
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await regular.ReadGroup(id, "alice")).StatusCode);
+        foreach (var denied in new[] { 10, 11, ids["other-project"] })
+            Assert.Equal(403, Assert.IsType<ObjectResult>(await ssh.ReadGroup(denied, "alice")).StatusCode);
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await ssh.ReadGroup(id)).StatusCode);
+        Assert.Single(KeyPage(await ssh.ReadGroup(id, "alice")).GetProperty("items").EnumerateArray());
+        Assert.Empty(KeyPage(await ssh.ReadGroup(id, "bob")).GetProperty("items").EnumerateArray());
+        ssh.Request.QueryString = new("?userId=");
+        Assert.IsType<BadRequestObjectResult>(await ssh.ReadGroup(id));
+        ssh.Request.QueryString = QueryString.Empty;
+
+        Assert.Equal(0, (await groups.Update(new(id, "project", 10, ["alice"], true))).code);
+        Assert.Equal(0, (await groups.Update(new(id, "renamed", 10, ["alice"]))).code); // legacy PUT
+        var detail = JsonSerializer.SerializeToElement((await groups.Get(id)).data, JsonSerializerOptions.Web);
+        Assert.True(detail.GetProperty("allowBulkSshKeys").GetBoolean());
+        Assert.Single(KeyPage(await ssh.ReadGroup(id)).GetProperty("items").EnumerateArray());
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await regular.ReadGroup(11)).StatusCode);
+        Assert.Single(KeyPage(await regular.ReadGroup(10, "alice")).GetProperty("items").EnumerateArray());
+        Assert.Equal(0, (await groups.Update(new(id, "renamed", 10, ["alice"], false))).code);
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await ssh.ReadGroup(id)).StatusCode);
+    });
+
+    [PostgresFact]
+    public Task Virtual_ssh_pages_only_include_current_enabled_members_inside_the_organization() => InSchema(async db =>
+    {
+        var users = await Seed(db);
+        var groups = new VirtualGroupController(db) { ControllerContext = ConsoleFor(users["admin"]) };
+        Assert.Equal(0, (await groups.Add(new(0, "project", 10, ["alice", "bob"], true))).code);
+        var id = await db.VirtualGroups.Select(g => g.Id).SingleAsync();
+        var ssh = SshClient(db, new Application { GroupIds = [20], VirtualGroupIds = [id] });
+        foreach (var name in new[] { "manager", "alice", "other", "bob" })
+            db.UserSshKeys.Add(new() { UserId = name, PublicKey = name + "-key", Fingerprint = name, Name = "private label" });
+        await db.SaveChangesAsync();
+        // Stale membership and a forged top_id on an unrelated branch must not widen this grant.
+        await db.Database.ExecuteSqlAsync($"""
+            UPDATE "group" SET parent_id = 999, top_id = 10 WHERE id = 20;
+            UPDATE "user" SET virtual_group_ids = ARRAY[{id}] WHERE id = 'other';
+            """);
+        Assert.IsType<BadRequestObjectResult>(await ssh.ReadGroup(id, limit: 201));
+        Assert.IsType<BadRequestObjectResult>(await ssh.ReadGroup(id, afterId: -1));
+        var first = KeyPage(await ssh.ReadGroup(id, limit: 1));
+        var item = Assert.Single(first.GetProperty("items").EnumerateArray());
+        Assert.DoesNotContain("private label", item.GetRawText());
+        int cursor = first.GetProperty("nextAfterId").GetInt32();
+        Assert.Equal(item.GetProperty("id").GetInt32(), cursor);
+        var last = KeyPage(await ssh.ReadGroup(id, afterId: cursor, limit: 1));
+        var item2 = Assert.Single(last.GetProperty("items").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, last.GetProperty("nextAfterId").ValueKind);
+        Assert.Equal(new[] { "alice", "bob" }, new[] { item, item2 }.Select(i => i.GetProperty("userId").GetString()).Order());
+        foreach (var omitted in new[] { "manager", "other" })
+            Assert.Empty(KeyPage(await ssh.ReadGroup(id, omitted)).GetProperty("items").EnumerateArray());
+
+        await db.User.Where(u => u.Id == "alice").ExecuteUpdateAsync(set => set.SetProperty(u => u.IsForbidden, true));
+        Assert.Empty(KeyPage(await ssh.ReadGroup(id, "alice")).GetProperty("items").EnumerateArray());
+        Assert.Equal(0, (await groups.Update(new(id, "project", 10, ["alice"]))).code);
+        Assert.Empty(KeyPage(await ssh.ReadGroup(id)).GetProperty("items").EnumerateArray());
+        Assert.Empty(KeyPage(await ssh.ReadGroup(id, "bob")).GetProperty("items").EnumerateArray());
     });
 
     [PostgresFact]

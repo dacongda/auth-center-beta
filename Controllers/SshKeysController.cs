@@ -73,22 +73,41 @@ public class SshKeysController(AuthCenterDbContext db) : ControllerBase
     public async Task<IActionResult> ReadGroup(int groupId, [FromQuery] string? userId = null,
         [FromQuery] int afterId = 0, [FromQuery] int limit = 100, CancellationToken ct = default)
     {
-        if (HttpContext.Items["application"] is not Application app || app.GroupIds.Length == 0)
+        if (HttpContext.Items["application"] is not Application app)
             return StatusCode(403, JSONResult.ResponseError("应用无权访问此群组"));
-        if (!app.GroupIds.Contains(groupId) && !await GroupTree(app.GroupIds, false).ContainsAsync(groupId, ct))
-            return StatusCode(403, JSONResult.ResponseError("应用无权访问此群组"));
-        var policy = await db.PhysicalGroups.Where(g => g.Id == groupId).Select(g => (bool?)g.AllowBulkSshKeys).SingleOrDefaultAsync(ct);
-        if (policy is null) return NotFound(JSONResult.ResponseError("群组不存在"));
+
+        IQueryable<User> members;
+        bool allowBulk;
+        if (app.VirtualGroupIds.Contains(groupId))
+        {
+            // Virtual grants are exact. A stale membership must not expose a different organization's keys.
+            var group = await db.VirtualGroups
+                .Where(g => g.Id == groupId && !g.RootGroup.IsVirtual && g.RootGroup.ParentId == 0)
+                .Select(g => new { g.RootGroupId, g.AllowBulkSshKeys }).SingleOrDefaultAsync(ct);
+            if (group is null) return NotFound(JSONResult.ResponseError("虚拟群组不存在"));
+            allowBulk = group.AllowBulkSshKeys;
+            members = GroupHierarchy.OrganizationUsers(db, group.RootGroupId)
+                .Where(u => u.VirtualGroupIds.Contains(groupId));
+        }
+        else
+        {
+            if (app.GroupIds.Length == 0 || (!app.GroupIds.Contains(groupId) && !await GroupTree(app.GroupIds, false).ContainsAsync(groupId, ct)))
+                return StatusCode(403, JSONResult.ResponseError("应用无权访问此群组"));
+            var policy = await db.PhysicalGroups.Where(g => g.Id == groupId).Select(g => (bool?)g.AllowBulkSshKeys).SingleOrDefaultAsync(ct);
+            if (policy is null) return NotFound(JSONResult.ResponseError("群组不存在"));
+            allowBulk = policy.Value;
+            var ids = GroupTree([groupId], userId is null);
+            members = db.User.Where(u => u.GroupId.HasValue && ids.Contains(u.GroupId.Value));
+        }
+
         if (Request.Query.ContainsKey("userId") && string.IsNullOrWhiteSpace(userId))
             return BadRequest(JSONResult.ResponseError("用户 ID 不能为空"));
-        if (userId is null && policy != true) return StatusCode(403, JSONResult.ResponseError("此群组要求指定用户 ID"));
+        if (userId is null && !allowBulk) return StatusCode(403, JSONResult.ResponseError("此群组要求指定用户 ID"));
         if (limit is < 1 or > 200 || afterId < 0) return BadRequest(JSONResult.ResponseError("分页参数无效"));
 
-        var membersOf = GroupTree([groupId], userId is null);
         var keys = await (from k in db.UserSshKeys.AsNoTracking()
-                          join u in db.User on k.UserId equals u.Id
-                          where u.GroupId.HasValue && membersOf.Contains(u.GroupId.Value) && !u.IsForbidden && k.Id > afterId
-                              && (userId == null || u.Id == userId)
+                          join u in members on k.UserId equals u.Id
+                          where !u.IsForbidden && k.Id > afterId && (userId == null || u.Id == userId)
                           orderby k.Id
                           select new { k.Id, k.UserId, k.PublicKey, k.Fingerprint }).Take(limit + 1).ToListAsync(ct);
         int? nextAfterId = null;

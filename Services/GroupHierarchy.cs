@@ -37,6 +37,13 @@ public static class GroupHierarchy
         ) SELECT id AS "Value" FROM managed
         """);
 
+    // Use the same real organization boundary for virtual membership edits and SSH key reads.
+    public static IQueryable<User> OrganizationUsers(AuthCenterDbContext db, int rootGroupId)
+    {
+        var ids = SubtreeIds(db, rootGroupId, requireRoot: true);
+        return db.User.Where(u => u.GroupId.HasValue && ids.Contains(u.GroupId.Value));
+    }
+
     public static bool ValidSegment(string name) =>
         !string.IsNullOrWhiteSpace(name) && !name.Contains('/') && !name.Contains('\\');
 

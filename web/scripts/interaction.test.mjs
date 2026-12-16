@@ -155,7 +155,7 @@ test('Organization admins manage virtual groups across subgroups without changin
   const row = { id: 17, name: 'Review', rootGroupId: 7, rootGroupName: 'team', virtualParentChain: 'team/Review' };
   api['virtualgroup/list'] = { items: [row], total: 1 };
   api['virtualgroup/candidates'] = url => [members[url.searchParams.get('search') === 'Bob' ? 1 : 0]];
-  api.virtualgroup = { ...row, members };
+  api.virtualgroup = { ...row, members, allowBulkSshKeys: true };
   await login('/management/group');
   await page.locator('.app-table').getByText('team/Review', { exact: true }).waitFor();
   assert.deepEqual(await page.locator('tbody .group-name .n-tag').allTextContents(), ['普通', '普通', '普通', '虚拟']);
@@ -167,7 +167,9 @@ test('Organization admins manage virtual groups across subgroups without changin
   const modal = page.locator('.n-modal');
   const name = modal.locator('.n-input input');
   const picker = modal.locator('.n-select').last();
+  const bulk = modal.getByRole('switch', { name: '批量读取 SSH 公钥' });
   await modal.getByText('team', { exact: true }).waitFor();
+  assert.equal(await bulk.getAttribute('aria-checked'), 'false');
   await button('保存').click();
   await page.locator('.n-message').getByText('请输入虚拟群组名称').waitFor();
   await name.fill('  Project  ');
@@ -177,17 +179,20 @@ test('Organization admins manage virtual groups across subgroups without changin
   await page.locator('.n-base-select-option').filter({ hasText: 'Bob (002) · finance' }).click();
   await picker.getByText('Alice (001) · ops', { exact: true }).waitFor();
   await name.click();
+  await bulk.click();
   const created = await capture('virtualgroup', () => button('保存').click());
-  assert.deepEqual(created, { id: 0, name: 'Project', rootGroupId: 7, memberIds: ['001', '002'] });
+  assert.deepEqual(created, { id: 0, name: 'Project', rootGroupId: 7, memberIds: ['001', '002'], allowBulkSshKeys: true });
   await modal.waitFor({ state: 'hidden' });
   await button('编辑').click();
   // Bob isn't in the first page of candidates; the saved label must still be available.
   await picker.getByText('Bob (002) · finance', { exact: true }).waitFor();
+  assert.equal(await bulk.getAttribute('aria-checked'), 'true');
+  await bulk.click();
   await picker.locator('.n-tag').filter({ hasText: 'Alice' }).locator('.n-tag__close').click();
   await name.fill('Renamed');
   api['virtualgroup/list'] = { items: [{ ...row, name: 'Renamed', virtualParentChain: 'team/Renamed' }], total: 1 };
   const edited = await capture('virtualgroup', () => button('保存').click());
-  assert.deepEqual(edited, { id: 17, name: 'Renamed', rootGroupId: 7, memberIds: ['002'] });
+  assert.deepEqual(edited, { id: 17, name: 'Renamed', rootGroupId: 7, memberIds: ['002'], allowBulkSshKeys: false });
   await modal.waitFor({ state: 'hidden' });
   await page.locator('tbody').getByText('team/Renamed', { exact: true }).waitFor();
   api['virtualgroup/list'] = { items: [], total: 0 };
@@ -232,12 +237,14 @@ test('Platform admins can switch organizations only on creation, clearing earlie
   };
   await choose(0, 'built-in');
   await choose(1, 'First');
+  await modal.getByRole('switch', { name: '批量读取 SSH 公钥' }).click();
   await choose(0, 'team');
   await choose(1, 'Next');
   await modal.locator('.n-input input').click();
   const body = await capture('virtualgroup', () => button('保存').click());
   assert.deepEqual(body.memberIds, ['next']);
   assert.equal(body.rootGroupId, 7);
+  assert.equal(body.allowBulkSshKeys, false);
 });
 
 test('Organization audits are read-only; admins can still revoke their own sessions in account settings', async t => {
@@ -628,6 +635,9 @@ test('User tree keeps expanded branches when switching filters, refreshing and p
   const users = () => calls.filter(c => c.key === 'user/list');
   const loaded = name => table.getByText(name, { exact: true }).waitFor();
   await row('built-in').locator('.n-tree-node-switcher').click();
+  // Naive UI ignores switcher clicks during a parent node's expand animation.
+  await node('child').waitFor();
+  await tree.locator('.n-tree-motion-wrapper').waitFor({ state: 'detached' });
   await row('child').locator('.n-tree-node-switcher').click();
   await node('leaf').waitFor();
   assert.equal(users().length, 1);

@@ -3,7 +3,7 @@ import type { VirtualGroupMember } from '@/api/virtual-group';
 
 import { ref, watch } from 'vue';
 
-import { NButton, NForm, NFormItem, NInput, NModal, NSelect, NSpace, useMessage } from 'naive-ui';
+import { NButton, NForm, NFormItem, NInput, NModal, NSelect, NSpace, NSwitch, useMessage } from 'naive-ui';
 
 import { getVirtualGroupApi, getVirtualGroupCandidatesApi, saveVirtualGroupApi } from '@/api/virtual-group';
 import { t } from '@/locales';
@@ -20,6 +20,7 @@ const id = ref(0);
 const name = ref('');
 const rootId = ref<number | null>(null);
 const memberIds = ref<string[]>([]);
+const allowBulkSshKeys = ref(false);
 const search = ref('');
 const searching = ref(false);
 const options = ref<{ label: string; value: string }[]>([]);
@@ -40,6 +41,7 @@ async function open(groupId?: number) {
     const detail = groupId ? await getVirtualGroupApi(groupId) : null;
     id.value = detail?.id ?? 0;
     name.value = detail?.name ?? '';
+    allowBulkSshKeys.value = detail?.allowBulkSshKeys ?? false;
     rootId.value = detail?.rootGroupId ?? (props.roots.length === 1 ? props.roots[0].value : null);
     const members = detail?.members ?? [];
     savedLabels.value = new Map(members.map((member) => [member.id, memberLabel(member)]));
@@ -83,7 +85,9 @@ async function save() {
   }
   busy.value = true;
   try {
-    await saveVirtualGroupApi({ id: id.value, name: name.value.trim(), rootGroupId, memberIds: memberIds.value });
+    await saveVirtualGroupApi({
+      id: id.value, name: name.value.trim(), rootGroupId, memberIds: memberIds.value, allowBulkSshKeys: allowBulkSshKeys.value,
+    });
     visible.value = false;
     message.success(t('common.success'));
     emit('saved');
@@ -108,7 +112,7 @@ defineExpose({ open });
           <NSelect
             v-model:value="rootId" :disabled="!!id || !userStore.isPlatformAdmin" :options="roots"
             :placeholder="t('virtualGroups.organizationRequired')" filterable
-            @update:value="memberIds = []; search = ''"
+            @update:value="memberIds = []; search = ''; allowBulkSshKeys = false"
           />
         </NFormItem>
         <NFormItem :label="t('virtualGroups.name')" required>
@@ -121,6 +125,9 @@ defineExpose({ open });
             :fallback-option="savedOption"
             @search="search = $event" @update:value="search = ''" @update:show="search = ''"
           />
+        </NFormItem>
+        <NFormItem :label="t('groups.form.allowBulkSshKeys')" :feedback="t('virtualGroups.bulkSshKeysHint')">
+          <NSwitch v-model:value="allowBulkSshKeys" :aria-label="t('groups.form.allowBulkSshKeys')" />
         </NFormItem>
         <NSpace justify="end">
           <NButton :disabled="busy" @click="visible = false">{{ t('common.cancel') }}</NButton>

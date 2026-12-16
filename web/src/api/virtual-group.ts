@@ -6,6 +6,7 @@ interface VirtualGroup {
   id: number;
   name: string;
   rootGroupId: number;
+  allowBulkSshKeys: boolean;
 }
 
 export interface VirtualGroupRow extends VirtualGroup {

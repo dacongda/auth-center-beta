@@ -44,6 +44,7 @@ const enUS: typeof zhCN = {
   },
   virtualGroups: {
     add: 'Add virtual group',
+    bulkSshKeysHint: 'Allow authorized apps to read SSH public keys for all members of this virtual group. When off, a user ID is required. Regular group settings are independent.',
     deleteConfirm: 'Delete virtual group “{name}”? Member accounts will not be deleted.',
     description: 'Choose members from different subgroups in the same organization. Users can join multiple virtual groups without changing their home group. Virtual groups do not inherit parent roles.',
     edit: 'Edit virtual group',

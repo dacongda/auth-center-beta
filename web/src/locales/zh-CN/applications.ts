@@ -46,7 +46,7 @@ export default {
         availableGroups: '可用群组',
         availableGroupsHint: '通过普通群组登录需选中用户所属的顶级群组。仅选择子群组不会授予登录权限。',
         availableVirtualGroups: '可用虚拟群组',
-        availableVirtualGroupsHint: '满足普通群组规则或属于任一所选虚拟群组即可登录。虚拟群组不受角色筛选限制。如需仅授权虚拟群组，请清空上方的可用群组。',
+        availableVirtualGroupsHint: '所选虚拟群组的成员可直接登录，不受普通群组角色筛选限制。应用也可读取这些成员的 SSH 公钥，批量读取须在虚拟群组中开启。仅授权虚拟群组时，请清空上方的可用群组。',
         darkLogo: '深色Logo图',
         darkLogoPreview: '深色Logo图预览',
         displayName: '显示名',
