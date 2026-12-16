@@ -124,6 +124,13 @@ namespace AuthCenter.Models
         [Required]
         public int CertId { get; set; }
         public int[] GroupIds { get; set; } = [];
+        // Virtual grants never authorize physical group resources, even though both share group IDs.
+        internal bool VirtualGroupIdsProvided { get; private set; }
+        public int[] VirtualGroupIds
+        {
+            get;
+            set { field = value; VirtualGroupIdsProvided = true; }
+        } = [];
         // Omission on PUT preserves existing restrictions; an explicit [] clears them.
         public List<GroupRoleRule>? GroupRoleRules { get; set; }
         public string[]? RedirectUrls { get; set; }

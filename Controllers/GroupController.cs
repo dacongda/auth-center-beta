@@ -41,7 +41,7 @@ namespace AuthCenter.Controllers
         [Authorize(Policy = ManagementScope.PlatformPolicy)]
         public JSONResult GetGroups(int page, int pageSize, string? sortBy, string? sortOrder)
         {
-            var groups = _authCenterDbContext.Group.AsNoTracking();
+            var groups = _authCenterDbContext.PhysicalGroups.AsNoTracking();
             var roots = groups.Where(group => group.ParentId == 0);
             var parentCount = roots.Count();
             var parentGroups = roots.OrderBy(group => group.Id)
@@ -60,6 +60,8 @@ namespace AuthCenter.Controllers
             using var transaction = _authCenterDbContext.Database.BeginTransaction(IsolationLevel.Serializable);
             var invalid = GroupHierarchy.Refresh(_authCenterDbContext.Group.ToList());
             _authCenterDbContext.SaveChanges();
+            GroupHierarchy.OutOfScopeMemberships(_authCenterDbContext)
+                .ExecuteUpdate(s => s.SetProperty(u => u.VirtualGroupIds, Array.Empty<int>()));
             transaction.Commit();
             return JSONResult.ResponseOk(invalid == 0 ? "成功执行" : $"已刷新，{invalid} 个群组的路径无效，请检查上级关系及群组名");
         }
@@ -68,14 +70,14 @@ namespace AuthCenter.Controllers
         [AllowAnonymous]
         public JSONResult GetGroupWithApplication(string? groupName, string? clientId, int? applicationId)
         {
-            var groups = _authCenterDbContext.Group.AsNoTracking();
+            var groups = _authCenterDbContext.PhysicalGroups.AsNoTracking();
             var applications = _authCenterDbContext.Application.AsNoTracking();
             if (clientId != null)
             {
-                var (client, routeGroup) = LoginApplicationRoute.Resolve(applications, groups, clientId);
+                var (client, routeGroup) = LoginApplicationRoute.Resolve(applications, groups, clientId, _authCenterDbContext.VirtualGroups);
                 if (client is null) return JSONResult.ResponseError("应用不存在");
 
-                var allowed = LoginApplicationRoute.AllowedGroups(groups, client.GroupIds).ToList();
+                var allowed = LoginApplicationRoute.AllowedGroups(_authCenterDbContext, client).ToList();
                 if (allowed.Count == 0) return JSONResult.ResponseError("该应用没有可登录的顶级组织，请联系管理员");
                 var requested = routeGroup ?? groupName;
                 var selected = LoginApplicationRoute.SelectGroup(allowed, requested);
@@ -88,8 +90,9 @@ namespace AuthCenter.Controllers
             groupName ??= ManagementScope.BuiltInName;
             var group = groups.FirstOrDefault(g => g.Name == groupName && g.ParentId == 0 && g.DefaultApplicationId != null);
             if (group is null) return JSONResult.ResponseError("群组不存在或未配置默认应用");
-            var application = applications.FirstOrDefault(app => app.Id == (applicationId ?? group.DefaultApplicationId)
-                && (app.Id == group.DefaultApplicationId || app.GroupIds.Contains(group.Id)));
+            if (applicationId.HasValue && applicationId != group.DefaultApplicationId)
+                applications = applications.ForRoot(_authCenterDbContext, group.Id);
+            var application = applications.FirstOrDefault(app => app.Id == (applicationId ?? group.DefaultApplicationId));
             if (application is null) return JSONResult.ResponseError("应用不存在或未授权该组织");
             return LoginContext(group, application);
         }
@@ -134,7 +137,7 @@ namespace AuthCenter.Controllers
         [Authorize(Policy = ManagementScope.PlatformPolicy)]
         public JSONResult Get(int id)
         {
-            var group = _authCenterDbContext.Group.AsNoTracking().FirstOrDefault(g => g.Id == id);
+            var group = _authCenterDbContext.PhysicalGroups.AsNoTracking().FirstOrDefault(g => g.Id == id);
             return group == null ? JSONResult.ResponseError("群组不存在") : JSONResult.ResponseOk(group);
         }
 
@@ -155,17 +158,23 @@ namespace AuthCenter.Controllers
             var name = input.Name?.Trim() ?? "";
             var ancestors = GroupHierarchy.AncestorIds(_authCenterDbContext, input.ParentId);
             var subtree = GroupHierarchy.SubtreeIds(_authCenterDbContext, id, requireRoot: false);
-            var groups = _authCenterDbContext.Group
+            var groups = _authCenterDbContext.PhysicalGroups
                 .Where(g => g.Name == name || ancestors.Contains(g.Id) || subtree.Contains(g.Id)).ToList();
             var target = create ? new Group { Name = "" } : groups.FirstOrDefault(g => g.Id == id);
             if (target is null) return JSONResult.ResponseError("原群组不存在");
             if (input.DefaultApplicationId is int appId && appId != target.DefaultApplicationId
-                && (create || !_authCenterDbContext.Application.Any(a => a.Id == appId && a.GroupIds.Contains(id))))
+                && (create || !_authCenterDbContext.Application.ForRoot(_authCenterDbContext, id).Any(a => a.Id == appId)))
                 return JSONResult.ResponseError("默认应用必须已授权该群组");
 
             var moving = !create && input.ParentId != target.ParentId;
+            var renamingRoot = !create && target.ParentId == 0 && target.Name != name;
+            if (moving && target.ParentId == 0 && _authCenterDbContext.VirtualGroups.Any(v => v.RootGroupId == id))
+                return JSONResult.ResponseError("请先处理该组织的虚拟群组再移动");
             var error = GroupHierarchy.Apply(groups, target, input);
             if (error != null) return JSONResult.ResponseError(error);
+            if (renamingRoot)
+                foreach (var child in _authCenterDbContext.VirtualGroups.Where(g => g.RootGroupId == id))
+                    GroupHierarchy.SetVirtualChain(child, target);
             if (create) _authCenterDbContext.Group.Add(target);
             if (moving)
             {
@@ -175,6 +184,10 @@ namespace AuthCenter.Controllers
                 _authCenterDbContext.UserSessions.Where(s => members.Any(u => u.Id == s.UserId)).ExecuteDelete();
             }
             _authCenterDbContext.SaveChanges();
+            if (moving)
+                GroupHierarchy.OutOfScopeMemberships(_authCenterDbContext)
+                    .Where(u => u.GroupId.HasValue && subtree.Contains(u.GroupId.Value))
+                    .ExecuteUpdate(s => s.SetProperty(u => u.VirtualGroupIds, Array.Empty<int>()));
             transaction.Commit();
             return JSONResult.ResponseOk("成功");
         }
@@ -184,10 +197,11 @@ namespace AuthCenter.Controllers
         public JSONResult Delete(int id)
         {
             using var transaction = _authCenterDbContext.Database.BeginTransaction(IsolationLevel.Serializable);
-            var group = _authCenterDbContext.Group.Find(id);
+            var group = _authCenterDbContext.PhysicalGroups.SingleOrDefault(g => g.Id == id);
             if (group is null) return JSONResult.ResponseError("群组不存在");
             if (GroupHierarchy.IsBuiltIn(group)) return JSONResult.ResponseError("内置群组不能删除");
             if (_authCenterDbContext.Group.Any(g => g.ParentId == id)) return JSONResult.ResponseError("请先处理子群组");
+            if (_authCenterDbContext.VirtualGroups.Any(v => v.RootGroupId == id)) return JSONResult.ResponseError("请先处理虚拟群组");
             if (_authCenterDbContext.User.Any(u => u.GroupId == id)) return JSONResult.ResponseError("请先处理归属用户");
 
             _authCenterDbContext.Group.Remove(group);

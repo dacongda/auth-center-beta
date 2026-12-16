@@ -73,7 +73,7 @@ public sealed class OrganizationDatabaseTests
         ProviderItems = [new ProviderItem { ProviderId = 1, Type = "Captcha", Rule = ["Number"] }]
     };
 
-    private static ControllerContext ConsoleFor(User current)
+    internal static ControllerContext ConsoleFor(User current)
     {
         var identity = new ClaimsIdentity("test");
         identity.AddClaim(new Claim(ClaimTypes.Name, current.Id));
@@ -139,9 +139,18 @@ public sealed class OrganizationDatabaseTests
         await using var command = db.Database.GetDbConnection().CreateCommand();
         command.CommandText = legacy;
         await command.ExecuteNonQueryAsync();
-        db.Group.AddRange(Group(11, "A"), Group(12, "B"), Group(21, "dept", 11), Group(31, "team", 21),
-            Group(41, "leaf", 31), Group(51, "orphan", 77), Group(61, "cycle1", 62), Group(62, "cycle2", 61));
-        db.User.Add(Account("member", 41));
+        // This schema predates the group discriminator and virtual chain columns.
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO "group" (id, name, display_name, parent_id, top_id, parent_chain, default_roles, disable_signup)
+            SELECT id, name, name, parent, 99, 'stale', ARRAY[name, 'common', 'ADMIN', 'platform-admin'], false
+            FROM (VALUES (11,'A',0), (12,'B',0), (21,'dept',11), (31,'team',21),
+                         (41,'leaf',31), (51,'orphan',77), (61,'cycle1',62), (62,'cycle2',61)) AS old(id,name,parent)
+            """);
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO "user" (id, name, group_id, roles, is_admin, email_verified, phone_verified, preferred_mfa_type,
+                totp_secret, enable_email_mfa, enable_phone_mfa, enable_totp_mfa, recovery_code)
+            VALUES ('member', 'member', 41, ARRAY['personal','common'], false, false, false, '', '', false, false, false, '')
+            """);
         db.UserSessions.Add(new UserSession { SessionId = "old", UserId = "member" });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
@@ -218,7 +227,10 @@ public sealed class OrganizationDatabaseTests
     public Task Login_handler_derives_current_authority_and_rejects_old_session_after_move() => InSchema(async db =>
     {
         db.Database.Migrate();
-        db.Group.AddRange(Group(11, "A"), Group(12, "B"), Group(21, "dept", 11));
+        var department = Group(21, "dept", 11);
+        department.TopId = 11;
+        db.Group.AddRange(Group(11, "A"), Group(12, "B"), department);
+        (await db.Application.SingleAsync()).GroupIds = [1, 11, 12];
         db.User.AddRange(Account("manager", 11, true), Account("child", 21, true));
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();

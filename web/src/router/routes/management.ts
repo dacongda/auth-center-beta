@@ -33,7 +33,7 @@ const managementRoutes: RouteRecordRaw[] = [
       },
       {
         component: () => import('@/views/managements/user/group.vue'),
-        meta: { authority: ['platform-admin'], icon: 'folder', title: 'menu.groups' },
+        meta: { icon: 'folder', title: 'menu.groups' },
         name: 'Groups',
         path: '/management/group',
       },
@@ -48,6 +48,11 @@ const managementRoutes: RouteRecordRaw[] = [
         meta: { activeMenu: '/management/group', authority: ['platform-admin'], hideInMenu: true, title: 'menu.groupEdit' },
         name: 'EditGroup',
         path: '/management/edit-group/:id',
+      },
+      {
+        meta: { hideInMenu: true },
+        path: '/management/virtual-group',
+        redirect: '/management/group',
       },
     ],
   },

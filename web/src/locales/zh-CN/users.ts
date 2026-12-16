@@ -27,6 +27,8 @@ export default {
     list: {
       addChild: '增加下属',
       addGroup: '添加群组',
+      physical: '普通',
+      virtual: '虚拟',
       deleteChildrenFirst: '请先删除子群组',
       deleteConfirm: '是否删除群组 {name}',
       refreshChain: '刷新群组链',
@@ -38,10 +40,23 @@ export default {
       parentSelf: '不可选择当前群组',
     },
   },
+  virtualGroups: {
+    add: '添加虚拟群组',
+    deleteConfirm: '确定删除虚拟群组「{name}」？不会删除成员账号。',
+    description: '可从同一组织的不同子群组选择成员。每人可加入多个虚拟群组，原有归属不变。虚拟群组不继承上级角色。',
+    edit: '编辑虚拟群组',
+    members: '成员',
+    name: '虚拟群组名称',
+    nameRequired: '请输入虚拟群组名称',
+    organization: '所属组织',
+    organizationRequired: '请选择顶级群组',
+    search: '按用户 ID 或姓名搜索，可多选',
+  },
   users: {
     columns: {
       email: '邮箱',
-      groupName: '群组',
+      groupName: '归属群组',
+      virtualGroupNames: '虚拟群组',
       id: 'ID',
       isAdmin: '用户类型',
       name: '用户名',
@@ -49,7 +64,7 @@ export default {
     },
     form: {
       addTitle: '新增用户',
-      adminHint: '仅直属顶级群组的用户可获得管理权限。built-in 管理员可管理整个平台，其他管理员只能管理本组织及下级的用户和专属应用。',
+      adminHint: '仅直属顶级群组的用户可获得管理权限。built-in 管理员可管理整个平台，其他管理员只能管理本组织及下级的用户、虚拟群组和专属应用。',
       back: '返回上一页',
       editTitle: '编辑用户',
       email: '邮箱',

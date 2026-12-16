@@ -127,7 +127,7 @@ namespace AuthCenter.Controllers
                 var userId = claims.FindFirstValue("sub");
                 var stamp = claims.FindFirstValue("security_stamp");
                 var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group).FirstOrDefaultAsync(u => u.Id == userId);
-                if (app is null || !AccountSecurity.IsCurrent(user, stamp) || !LoginApplicationRoute.AllowsUser(app, user!)
+                if (app is null || !AccountSecurity.IsCurrent(user, stamp)
                     || !await ApplicationRolePolicy.MatchesRulesAsync(_authCenterDbContext, app, user!))
                     return Json(new { active = false });
 

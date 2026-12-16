@@ -1,12 +1,12 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 
 namespace AuthCenter.Models
 {
-    [Index(nameof(Name), IsUnique = true)]
     public class Group : BaseModel
     {
+        public bool IsVirtual { get; protected set; }
         /// <summary>
         /// 群组名
         /// </summary>

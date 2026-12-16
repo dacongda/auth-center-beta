@@ -38,7 +38,7 @@ namespace AuthCenter.Controllers
         [HttpGet("getApplicationsByGroupId", Name = "GetApplicationsByGroupId")]
         public async Task<JSONResult> GetByGroup(int groupId)
         {
-            var apps = await Applications.Where(app => app.GroupIds.Contains(groupId))
+            var apps = await Applications.ForRoot(db, groupId)
                 .Select(app => new { app.Id, app.Name }).ToListAsync();
             return JSONResult.ResponseOk(apps);
         }
@@ -67,6 +67,8 @@ namespace AuthCenter.Controllers
                 .Distinct().ToListAsync();
             return JSONResult.ResponseOk(new
             {
+                virtualGroups = await Scope.VirtualGroups(db).OrderBy(v => v.RootGroup.Name).ThenBy(v => v.Name)
+                    .Select(v => new { v.Id, v.Name, v.RootGroupId, RootGroupName = v.RootGroup.Name }).ToListAsync(),
                 groupMemberRoles = memberRoles.GroupBy(row => row.GroupId).ToDictionary(group => group.Key,
                     group => AccountSecurity.BusinessRoles(group.Select(row => row.Role)).Order(StringComparer.Ordinal)),
                 certs = await certs.OrderBy(c => c.Id).Select(c => new { c.Id, c.Name, c.CryptoAlgorithm }).ToListAsync(),
@@ -94,7 +96,7 @@ namespace AuthCenter.Controllers
 
             // Check the persisted client before looking at the proposed group assignment. A concurrent
             // reassignment must not turn an authorized update into a write to a now-shared client.
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
             var ids = (application.GroupIds ?? []).Distinct().ToArray();
             Application? stored = null;
             if (!create)
@@ -105,9 +107,14 @@ namespace AuthCenter.Controllers
                 application.GroupRoleRules ??= stored.GroupRoleRules?.Where(rule => ids.Contains(rule.GroupId)).ToList();
             }
 
-            if ((!scope.IsPlatform && ids.Length == 0) || await scope.Groups(db).CountAsync(g => ids.Contains(g.Id)) != ids.Length)
+            if (stored != null && !application.VirtualGroupIdsProvided) application.VirtualGroupIds = stored.VirtualGroupIds;
+            var virtualIds = application.VirtualGroupIds.Distinct().ToArray();
+            if ((!scope.IsPlatform && ids.Length == 0 && virtualIds.Length == 0)
+                || await scope.Groups(db).CountAsync(g => ids.Contains(g.Id)) != ids.Length
+                || await scope.VirtualGroups(db).CountAsync(g => virtualIds.Contains(g.Id)) != virtualIds.Length)
                 return JSONResult.ResponseError("请选择有管理权限的群组");
             application.GroupIds = ids;
+            application.VirtualGroupIds = virtualIds;
             application.GroupRoleRules ??= [];
             if (ApplicationRolePolicy.NormalizeRules(application) is { } error)
                 return JSONResult.ResponseError(error);

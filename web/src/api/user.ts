@@ -45,11 +45,17 @@ export function getUserApi(params: { id: string }) {
   return http.get<User>('/user', { params });
 }
 
-/** 用户列表（按群组 parentChain 过滤） */
+/** 仅供管理列表展示，不作为账号编辑时可回写的成员关系。 */
+export interface UserRow extends User {
+  groupName: null | string;
+  virtualGroupNames: string[];
+}
+
+/** 普通群组按路径筛选，虚拟群组按成员 ID 数组筛选。 */
 export function getUserListApi(
-  params: PageQuery & { name?: string; parentChain?: null | string; [key: string]: unknown },
+  params: PageQuery & { name?: string; parentChain?: null | string; virtualGroupId?: number; [key: string]: unknown },
 ) {
-  return http.get<PageResult<User>>('/user/list', { params });
+  return http.get<PageResult<UserRow>>('/user/list', { params });
 }
 
 /** 新增用户 */

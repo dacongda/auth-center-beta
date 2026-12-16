@@ -77,7 +77,7 @@ public class SshKeysController(AuthCenterDbContext db) : ControllerBase
             return StatusCode(403, JSONResult.ResponseError("应用无权访问此群组"));
         if (!app.GroupIds.Contains(groupId) && !await GroupTree(app.GroupIds, false).ContainsAsync(groupId, ct))
             return StatusCode(403, JSONResult.ResponseError("应用无权访问此群组"));
-        var policy = await db.Group.Where(g => g.Id == groupId).Select(g => (bool?)g.AllowBulkSshKeys).SingleOrDefaultAsync(ct);
+        var policy = await db.PhysicalGroups.Where(g => g.Id == groupId).Select(g => (bool?)g.AllowBulkSshKeys).SingleOrDefaultAsync(ct);
         if (policy is null) return NotFound(JSONResult.ResponseError("群组不存在"));
         if (Request.Query.ContainsKey("userId") && string.IsNullOrWhiteSpace(userId))
             return BadRequest(JSONResult.ResponseError("用户 ID 不能为空"));
@@ -103,10 +103,10 @@ public class SshKeysController(AuthCenterDbContext db) : ControllerBase
     // Follow actual parent IDs (not cached path strings). A bulk opt-out stops that branch.
     private IQueryable<int> GroupTree(int[] roots, bool bulkOnly) => db.Database.SqlQuery<int>($"""
         WITH RECURSIVE permitted(id) AS (
-            SELECT id FROM "group" WHERE id = ANY({roots}) AND (NOT {bulkOnly} OR allow_bulk_ssh_keys)
+            SELECT id FROM "group" WHERE NOT is_virtual AND id = ANY({roots}) AND (NOT {bulkOnly} OR allow_bulk_ssh_keys)
             UNION
             SELECT g.id FROM "group" g JOIN permitted p ON g.parent_id = p.id
-            WHERE NOT {bulkOnly} OR g.allow_bulk_ssh_keys
+            WHERE NOT g.is_virtual AND (NOT {bulkOnly} OR g.allow_bulk_ssh_keys)
         ) SELECT id AS "Value" FROM permitted
         """);
 }

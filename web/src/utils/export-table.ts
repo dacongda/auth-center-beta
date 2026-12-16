@@ -7,7 +7,7 @@ const exportKeys = new Set([
   'id', 'name', 'displayName', 'clientId', 'type', 'subType',
   'bitSize', 'cryptoAlgorithm', 'cryptoSHASize',
   'index', 'parentId', 'topId', 'parentChain',
-  'email', 'phone', 'groupName', 'isAdmin',
+  'email', 'phone', 'groupName', 'virtualGroupNames', 'isAdmin',
   'userId', 'loginType', 'loginMethod', 'loginApplication', 'loginIp', 'loginVia',
 ]);
 
@@ -43,6 +43,7 @@ export function buildTableCsv<T extends Record<string, unknown>>(
     lines.push(fields.map(({ key }) => {
       if (key === 'index') return csvCell(offset + index + 1);
       if (key === 'isAdmin') return csvCell(row.isAdmin ? t('users.type.admin') : t('users.type.user'));
+      if (key === 'virtualGroupNames' && Array.isArray(row.virtualGroupNames)) return csvCell(row.virtualGroupNames.join('; '));
       return csvCell(row[key]);
     }).join(','));
   });

@@ -37,7 +37,7 @@ namespace AuthCenter.Controllers
         private readonly IDistributedCache _cache = cache;
         private readonly AuthCenterDbContext _authCenterDbContext = authCenterDbContext;
         private readonly IConfiguration _configuration = configuration;
-        private const string RoleDenied = "当前账号角色无权登录此应用";
+        private const string RoleDenied = "当前账号角色或群组成员资格不符合应用登录要求";
         private string RequestUrl => ControllerUtils.GetFrontUrl(_configuration, Request);
 
         [HttpPost("login", Name = "Login")]
@@ -50,7 +50,7 @@ namespace AuthCenter.Controllers
             var clientId = Request.Query["client_id"];
 
             // fetch organization and default application
-            var group = await _authCenterDbContext.Group.Where(g => g.Name == loginUser.GroupName).Include(g => g.DefaultApplication).AsNoTracking().FirstOrDefaultAsync();
+            var group = await _authCenterDbContext.PhysicalGroups.Where(g => g.Name == loginUser.GroupName).Include(g => g.DefaultApplication).AsNoTracking().FirstOrDefaultAsync();
             if (group == null)
             {
                 return JSONResult.ResponseError("无此群组");
@@ -84,7 +84,7 @@ namespace AuthCenter.Controllers
                 curApplication = await _authCenterDbContext.Application.Include(app => app.Cert)
                     .FirstOrDefaultAsync(app => app.Id == userObj.LoginApplication);
                 if (curApplication is null || !UserInGroup(dbUser!, group)
-                    || (loginUser.Type == "login" ? group.DefaultApplicationId != curApplication.Id : !curApplication.GroupIds.Contains(group.Id)))
+                    || (loginUser.Type == "login" && group.DefaultApplicationId != curApplication.Id))
                     return JSONResult.ResponseError("应用或用户所属组织已变更");
                 if (!await PrepareLoginRolesAsync(loginUser.Type, curApplication, dbUser!))
                     return JSONResult.ResponseError(RoleDenied);
@@ -118,7 +118,7 @@ namespace AuthCenter.Controllers
                     return JSONResult.ResponseError("应用不存在");
                 }
 
-                if (!curApplication.GroupIds.Contains(group.Id))
+                if (!await LoginApplicationRoute.HasOrganizationAsync(_authCenterDbContext, curApplication, group.Id))
                 {
                     return JSONResult.ResponseError("组织不在应用许可列表内");
                 }
@@ -603,7 +603,7 @@ namespace AuthCenter.Controllers
         public async Task<JSONResult> Register(RegisterUser registerUser)
         {
             // 获取组织与app
-            var group = await _authCenterDbContext.Group.Where(g => g.Name == registerUser.GroupName).Include(g => g.DefaultApplication).AsNoTracking().FirstOrDefaultAsync();
+            var group = await _authCenterDbContext.PhysicalGroups.Where(g => g.Name == registerUser.GroupName).Include(g => g.DefaultApplication).AsNoTracking().FirstOrDefaultAsync();
             if (group == null)
             {
                 return JSONResult.ResponseError("无此群组");
@@ -865,7 +865,6 @@ namespace AuthCenter.Controllers
                     .Where(UserLookupRules.ByAlias(destination)).Take(2).ToListAsync());
                 if (currentUser is null || !UserLookupRules.MatchesCodeDestination(currentUser, destination, type) || currentUser.IsForbidden
                     || !UserLookupRules.AllowsLoginCode(app, type)
-                    || !LoginApplicationRoute.AllowsUser(app, currentUser)
                     || !await ApplicationRolePolicy.MatchesRulesAsync(_authCenterDbContext, app, currentUser))
                     return JSONResult.ResponseError("用户不可用或不允许验证码登录");
             }
@@ -918,13 +917,14 @@ namespace AuthCenter.Controllers
             }
 
             var user = await _authCenterDbContext.User.Where(u => u.Email == request.Destination).Include(u => u.Group).FirstOrDefaultAsync();
-            if (user == null || !LoginApplicationRoute.AllowsUser(app, user))
+            if (user == null || !(LoginApplicationRoute.AllowsUser(app, user)
+                || ApplicationRolePolicy.IsVirtualMember(app, user)))
             {
                 return JSONResult.ResponseError("用户不存在");
             }
 
             var rootId = GroupHierarchy.RootId(user);
-            var root = await _authCenterDbContext.Group.Where(g => g.Id == rootId && g.ParentId == 0)
+            var root = await _authCenterDbContext.PhysicalGroups.Where(g => g.Id == rootId && g.ParentId == 0)
                 .Select(g => g.Name).FirstOrDefaultAsync();
             if (root == null) return JSONResult.ResponseError("用户不存在");
 
@@ -999,7 +999,8 @@ namespace AuthCenter.Controllers
             catch { return JSONResult.ResponseError("链接已失效"); }
             var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group).FirstOrDefaultAsync(u => u.Id == token.Subject);
             if (!MfaPolicy.IsCurrent(ticket, user) || ticket!.LoginApplication != app!.Id
-                || !LoginApplicationRoute.AllowsUser(app, user!)
+                || !(LoginApplicationRoute.AllowsUser(app, user!)
+                    || ApplicationRolePolicy.IsVirtualMember(app, user!))
                 || token.Claims.FirstOrDefault(c => c.Type == "security_stamp")?.Value != user!.SecurityStamp)
                 return JSONResult.ResponseError("链接已失效");
             if (!await AtomicCache.RemoveStringIfEqualsAsync(redis, key, cached!)) return JSONResult.ResponseError("链接已使用");

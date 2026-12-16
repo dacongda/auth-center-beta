@@ -7,33 +7,45 @@ namespace AuthCenter.Services;
 /// <summary>ParentId is authoritative. TopId and ParentChain are derived, never inputs.</summary>
 public static class GroupHierarchy
 {
-    public static bool IsBuiltIn(Group group) => group.ParentId == 0 && group.Name == ManagementScope.BuiltInName;
+    public static bool IsBuiltIn(Group group) => !group.IsVirtual && group.ParentId == 0 && group.Name == ManagementScope.BuiltInName;
 
     public static int? RootId(User user)
     {
-        if (user.Group is not { Id: > 0 } group || user.GroupId != group.Id) return null;
+        if (user.Group is not { Id: > 0, IsVirtual: false } group || user.GroupId != group.Id) return null;
         return group.ParentId == 0 ? group.Id : group.TopId is > 0 ? group.TopId : null;
     }
+
+    // All memberships belong to one root. Clear them together on transfer to another organization.
+    public static IQueryable<User> OutOfScopeMemberships(AuthCenterDbContext db) =>
+        db.User.Where(u => u.VirtualGroupIds.Length > 0 && (u.Group == null || !db.VirtualGroups.Any(v =>
+            v.Id == u.VirtualGroupIds[0] && v.RootGroupId == (u.Group.ParentId == 0 ? u.Group.Id : u.Group.TopId))));
 
     // Traverse real edges (including the starting group). UNION terminates even on a legacy cycle.
     public static IQueryable<int> AncestorIds(AuthCenterDbContext db, int groupId) => db.Database.SqlQuery<int>($"""
         WITH RECURSIVE ancestors(id, parent_id) AS (
-            SELECT id, parent_id FROM "group" WHERE id = {groupId} AND id > 0
+            SELECT id, parent_id FROM "group" WHERE id = {groupId} AND id > 0 AND NOT is_virtual
             UNION
-            SELECT g.id, g.parent_id FROM "group" g JOIN ancestors a ON g.id = a.parent_id
+            SELECT g.id, g.parent_id FROM "group" g JOIN ancestors a ON g.id = a.parent_id WHERE NOT g.is_virtual
         ) SELECT id AS "Value" FROM ancestors
         """);
 
     public static IQueryable<int> SubtreeIds(AuthCenterDbContext db, int groupId, bool requireRoot) => db.Database.SqlQuery<int>($"""
         WITH RECURSIVE managed(id) AS (
-            SELECT id FROM "group" WHERE id = {groupId} AND id > 0 AND (NOT {requireRoot} OR parent_id = 0)
+            SELECT id FROM "group" WHERE id = {groupId} AND id > 0 AND NOT is_virtual AND (NOT {requireRoot} OR parent_id = 0)
             UNION
-            SELECT g.id FROM "group" g JOIN managed p ON g.parent_id = p.id
+            SELECT g.id FROM "group" g JOIN managed p ON g.parent_id = p.id WHERE NOT g.is_virtual
         ) SELECT id AS "Value" FROM managed
         """);
 
-    private static bool ValidSegment(string name) =>
+    public static bool ValidSegment(string name) =>
         !string.IsNullOrWhiteSpace(name) && !name.Contains('/') && !name.Contains('\\');
+
+    public static void SetVirtualChain(VirtualGroup group, Group root)
+    {
+        group.RootGroupId = root.Id;
+        group.TopId = root.Id;
+        group.VirtualParentChain = $"{root.Name}/{group.Name}";
+    }
 
     /// <summary>Validate the proposed ancestry before changing the tracked group or any descendant.</summary>
     public static string? Apply(IReadOnlyCollection<Group> groups, Group target, Group input)
@@ -75,19 +87,33 @@ public static class GroupHierarchy
     /// <summary>Repair all reachable groups, and invalidate stale caches on orphaned/cyclic branches.</summary>
     public static int Refresh(IReadOnlyCollection<Group> groups)
     {
-        var roots = groups.Where(g => g.ParentId == 0 && g.Id > 0).ToList();
+        var physical = groups.Where(g => g is not VirtualGroup).ToList();
+        var roots = physical.Where(g => g.ParentId == 0 && g.Id > 0).ToList();
         foreach (var root in roots)
         {
             root.TopId = 0;
             root.ParentChain = ValidSegment(root.Name) ? root.Name : "";
         }
-        var reached = Propagate(groups, roots);
-        foreach (var group in groups.Where(g => !reached.Contains(g.Id)))
+        var reached = Propagate(physical, roots);
+        foreach (var group in physical.Where(g => !reached.Contains(g.Id)))
         {
             group.TopId = null;
             group.ParentChain = "";
         }
-        return groups.Count(g => g.ParentChain == "");
+        var byId = roots.ToDictionary(g => g.Id);
+        var invalid = physical.Count(g => g.ParentChain == "");
+        foreach (var group in groups.OfType<VirtualGroup>())
+        {
+            if (byId.TryGetValue(group.RootGroupId, out var root) && root.ParentChain != "" && ValidSegment(group.Name))
+                SetVirtualChain(group, root);
+            else
+            {
+                group.TopId = null;
+                group.VirtualParentChain = "";
+                invalid++;
+            }
+        }
+        return invalid;
     }
 
     private static HashSet<int> Propagate(IReadOnlyCollection<Group> groups, IEnumerable<Group> roots)

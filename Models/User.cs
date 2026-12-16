@@ -36,6 +36,9 @@ namespace AuthCenter.Models
         /// 所属群组
         /// </summary>
         public int? GroupId { get; set; }
+        /// <summary>由虚拟群组管理接口维护，按 ID 升序去重。</summary>
+        [XmlIgnore, System.Text.Json.Serialization.JsonIgnore, Newtonsoft.Json.JsonIgnore]
+        public int[] VirtualGroupIds { get; private set; } = [];
         /// <summary>
         /// 电子邮件
         /// </summary>

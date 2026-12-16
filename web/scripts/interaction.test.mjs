@@ -42,6 +42,7 @@ async function fixture(t) {
   const api = {
     'group/getgroupwithapplication': url => ({ ...groups[0], name: url.searchParams.get('groupName') ?? groups[0].name, defaultApplication: app }),
     'group/getgrouptree': groups, 'user/info': { ...user, roles: ['admin', 'platform-admin'] },
+    'virtualgroup/list': list([]),
     'user/myinfo': user, 'user/list': list([user]),
     'auditlogging/getmysessionlist': sessions, 'auditlogging/getusersessionlist': list(sessions),
     'fido2/getusercredentials': [], 'fido2/getassertionoptions': { options: { challenge: 'AQID' }, optionId: 'fixture' },
@@ -114,12 +115,14 @@ test('Organization admins see users, applications and audit logs but not platfor
   await sidebar.getByText('管理', { exact: true }).click();
   await sidebar.getByText('认证安全', { exact: true }).click();
   await sidebar.getByText('应用列表', { exact: true }).waitFor();
+  await sidebar.getByText('群组列表', { exact: true }).waitFor();
+  assert.equal(await sidebar.getByText('虚拟群组', { exact: true }).count(), 0);
   for (const area of [sidebar, page.locator('.wk__links')]) {
     const text = await area.innerText();
     assert.match(text, /用户列表/);
     assert.match(text, /应用列表/);
     assert.match(text, /审计日志/);
-    assert.doesNotMatch(text, /群组列表|证书列表|身份提供者/);
+    assert.doesNotMatch(text, /证书列表|身份提供者/);
   }
   await button('用户列表').click();
   const tree = page.locator('.user-page__tree');
@@ -131,7 +134,7 @@ test('Organization admins see users, applications and audit logs but not platfor
   await button('导入用户').click();
   await page.locator('.user-import .n-select').getByText('team', { exact: true }).waitFor();
   for (const path of [
-    '/management/group', '/management/add-group', '/management/edit-group/7',
+    '/management/add-group', '/management/edit-group/7',
     '/auth-safe/cert', '/auth-safe/add-cert', '/auth-safe/edit-cert/1',
     '/auth-safe/provider', '/auth-safe/add-provider', '/auth-safe/edit-provider/4',
   ]) {
@@ -139,6 +142,102 @@ test('Organization admins see users, applications and audit logs but not platfor
     assert.equal(new URL(page.url()).pathname, '/403', path);
   }
   assert.ok(!calls.some(c => /^(cert|provider)\/|^group$|getusersessionlist/.test(c.key)));
+});
+
+test('Organization admins manage virtual groups across subgroups without changing users or roles', async t => {
+  const { api, login, page, calls, button, capture } = await fixture(t);
+  organization(api);
+  api['group/getgrouptree'][0].children.push({ id: 9, parentId: 7, name: 'finance' });
+  const members = [
+    { id: '001', name: 'Alice', groupName: 'ops' },
+    { id: '002', name: 'Bob', groupName: 'finance' },
+  ];
+  const row = { id: 17, name: 'Review', rootGroupId: 7, rootGroupName: 'team', virtualParentChain: 'team/Review' };
+  api['virtualgroup/list'] = { items: [row], total: 1 };
+  api['virtualgroup/candidates'] = url => [members[url.searchParams.get('search') === 'Bob' ? 1 : 0]];
+  api.virtualgroup = { ...row, members };
+  await login('/management/group');
+  await page.locator('.app-table').getByText('team/Review', { exact: true }).waitFor();
+  assert.deepEqual(await page.locator('tbody .group-name .n-tag').allTextContents(), ['普通', '普通', '普通', '虚拟']);
+  assert.equal(await button('添加群组').count(), 0);
+  assert.equal(await button('刷新群组链').count(), 0);
+  assert.equal(await button('增加下属').count(), 0);
+  assert.equal(calls.find(c => c.key === 'virtualgroup/list').url.searchParams.get('rootGroupId'), '7');
+  await button('添加虚拟群组').click();
+  const modal = page.locator('.n-modal');
+  const name = modal.locator('.n-input input');
+  const picker = modal.locator('.n-select').last();
+  await modal.getByText('team', { exact: true }).waitFor();
+  await button('保存').click();
+  await page.locator('.n-message').getByText('请输入虚拟群组名称').waitFor();
+  await name.fill('  Project  ');
+  await picker.click();
+  await page.locator('.n-base-select-option').filter({ hasText: 'Alice (001) · ops' }).click();
+  await picker.locator('input').fill('Bob');
+  await page.locator('.n-base-select-option').filter({ hasText: 'Bob (002) · finance' }).click();
+  await picker.getByText('Alice (001) · ops', { exact: true }).waitFor();
+  await name.click();
+  const created = await capture('virtualgroup', () => button('保存').click());
+  assert.deepEqual(created, { id: 0, name: 'Project', rootGroupId: 7, memberIds: ['001', '002'] });
+  await modal.waitFor({ state: 'hidden' });
+  await button('编辑').click();
+  // Bob isn't in the first page of candidates; the saved label must still be available.
+  await picker.getByText('Bob (002) · finance', { exact: true }).waitFor();
+  await picker.locator('.n-tag').filter({ hasText: 'Alice' }).locator('.n-tag__close').click();
+  await name.fill('Renamed');
+  api['virtualgroup/list'] = { items: [{ ...row, name: 'Renamed', virtualParentChain: 'team/Renamed' }], total: 1 };
+  const edited = await capture('virtualgroup', () => button('保存').click());
+  assert.deepEqual(edited, { id: 17, name: 'Renamed', rootGroupId: 7, memberIds: ['002'] });
+  await modal.waitFor({ state: 'hidden' });
+  await page.locator('tbody').getByText('team/Renamed', { exact: true }).waitFor();
+  api['virtualgroup/list'] = { items: [], total: 0 };
+  await button('删除').click();
+  await Promise.all([
+    page.waitForResponse(r => r.request().method() === 'DELETE' && new URL(r.url()).pathname === '/api/virtualGroup'),
+    button('确认').click(),
+  ]);
+  await page.locator('tbody').getByText('team/Renamed', { exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(calls.filter(c => c.key === 'virtualgroup/list').length, 4);
+  const actions = calls.filter(c => c.key === 'virtualgroup');
+  assert.deepEqual(actions.map(c => c.method), ['POST', 'GET', 'PUT', 'DELETE']);
+  assert.equal(actions[1].url.searchParams.get('id'), '17');
+  assert.equal(actions[3].url.searchParams.get('id'), '17');
+  assert.ok(calls.filter(c => c.key === 'virtualgroup/candidates').every(c => c.url.searchParams.get('rootGroupId') === '7'));
+  assert.ok(!calls.some(c => ['group', 'user', 'user/list'].includes(c.key)));
+});
+
+test('Platform admins can switch organizations only on creation, clearing earlier member choices', async t => {
+  const { api, login, page, button, capture } = await fixture(t);
+  api['group/getgrouptree'].push({ id: 7, parentId: 0, name: 'team' });
+  const row = { id: 17, name: 'Review', rootGroupId: 7, rootGroupName: 'team', virtualParentChain: 'team/Review' };
+  api['virtualgroup/list'] = { items: [row], total: 1 };
+  api.virtualgroup = { ...row, members: [] };
+  api['virtualgroup/candidates'] = url => url.searchParams.get('rootGroupId') === '1'
+    ? [{ id: 'first', name: 'First', groupName: 'child' }] : [{ id: 'next', name: 'Next', groupName: 'team' }];
+  await login('/management/group');
+  const virtual = page.getByRole('row').filter({ hasText: 'Review' });
+  await virtual.getByText('虚拟', { exact: true }).waitFor();
+  assert.equal(await virtual.getByText('增加下属', { exact: true }).count(), 0);
+  await virtual.getByRole('button', { name: '编辑' }).click();
+  const modal = page.locator('.n-modal');
+  const root = modal.locator('.n-select').first();
+  await root.locator('.n-base-selection--disabled').getByText('team', { exact: true }).waitFor();
+  await button('取消').click();
+  await modal.waitFor({ state: 'hidden' });
+  await button('添加虚拟群组').click();
+  await modal.locator('.n-input input').fill('New');
+  const choose = async (index, text) => {
+    await modal.locator('.n-select').nth(index).click();
+    await page.locator('.n-base-select-option:visible').filter({ hasText: text }).click();
+  };
+  await choose(0, 'built-in');
+  await choose(1, 'First');
+  await choose(0, 'team');
+  await choose(1, 'Next');
+  await modal.locator('.n-input input').click();
+  const body = await capture('virtualgroup', () => button('保存').click());
+  assert.deepEqual(body.memberIds, ['next']);
+  assert.equal(body.rootGroupId, 7);
 });
 
 test('Organization audits are read-only; admins can still revoke their own sessions in account settings', async t => {
@@ -244,6 +343,46 @@ test('Organization application forms use safe options and require at least one l
   assert.ok(!calls.some(c => /^(cert|provider)\//.test(c.key)));
 });
 
+test('Virtual-only application access uses the root login link and stays separate from group rules', async t => {
+  const { api, app, login, page, go, button, capture } = await fixture(t);
+  organization(api);
+  api['application/options'].virtualGroups = [
+    { id: 17, name: 'Review', rootGroupId: 7, rootGroupName: 'team' },
+    { id: 18, name: 'VIP', rootGroupId: 7, rootGroupName: 'team' },
+    { id: 19, name: 'Other', rootGroupId: 99, rootGroupName: 'foreign' },
+  ];
+  await login('/auth-safe/add-application');
+  await page.locator('.n-form input:visible').first().fill('Scoped');
+  const picker = page.locator('.n-form-item').filter({ hasText: '可用虚拟群组' }).locator('.n-select');
+  await picker.click();
+  const choices = page.locator('.n-base-select-option:visible');
+  await choices.filter({ hasText: 'team / Review' }).click();
+  assert.equal(await choices.filter({ hasText: 'foreign' }).count(), 0);
+  await choices.filter({ hasText: 'team / VIP' }).click();
+  await page.keyboard.press('Escape');
+  await page.getByText('认证链接', { exact: true }).click();
+  await page.locator('.n-form-item').filter({ hasText: '登录群组' }).locator('.n-select').getByText('team', { exact: true }).waitFor();
+  assert.equal(await page.locator('.n-form-item').filter({ hasText: 'OAuth 登录链接' }).locator('input').inputValue(), `${origin}/auth/login/team`);
+  const created = await capture('application', () => button('提交').click());
+  assert.deepEqual(created.groupIds, []);
+  assert.deepEqual(created.groupRoleRules, []);
+  assert.deepEqual(created.virtualGroupIds, [17, 18]);
+  await page.waitForURL(origin + '/auth-safe/application');
+  app.virtualGroupIds = [17];
+  app.groupRoleRules = [{ groupId: 7, roles: ['reports'] }];
+  await go('/auth-safe/edit-application/1');
+  await picker.getByText('team / Review', { exact: true }).waitFor();
+  const mixed = await capture('application', () => button('提交').click());
+  assert.deepEqual(mixed.virtualGroupIds, [17]);
+  assert.deepEqual(mixed.groupRoleRules, app.groupRoleRules);
+  await page.getByText('保存成功', { exact: true }).waitFor();
+  await picker.locator('.n-tag__close').click();
+  const cleared = await capture('application', () => button('提交').click());
+  assert.deepEqual(cleared.virtualGroupIds, []);
+  assert.deepEqual(cleared.groupIds, [7]);
+  assert.deepEqual(cleared.groupRoleRules, app.groupRoleRules);
+});
+
 test('Application creation lists each group’s own member roles and inherited defaults separately', async t => {
   const { api, login, page, button, capture, calls } = await fixture(t);
   organization(api);
@@ -337,7 +476,7 @@ test('Non-root users cannot gain management access via profile flags or business
   assert.deepEqual(await page.locator('.n-form .n-tag__content').allTextContents(), ['personal', 'reports']);
   await go('/workspace');
   assert.doesNotMatch(await page.locator('.wk__links').innerText(), /用户列表|应用列表|审计日志/);
-  for (const path of ['/management/user', '/auth-safe/add-application', '/auditing-logging/logging']) {
+  for (const path of ['/management/user', '/management/group', '/auth-safe/add-application', '/auditing-logging/logging']) {
     await go(path);
     assert.equal(new URL(page.url()).pathname, '/403');
   }
@@ -444,6 +583,129 @@ test('Explicit Passkey identifiers are not reclassified using their shape', asyn
     assert.equal(query.get('allowAlias'), 'true');
   }
   assert.ok(!calls.some(c => c.key === 'auth/login'));
+});
+
+test('Group paging reuses one scoped snapshot, while refresh reloads both sources', async t => {
+  const { api, login, page, calls, button } = await fixture(t);
+  const items = Array.from({ length: 210 }, (_, i) => ({
+    id: 100 + i, rootGroupId: 1, name: `V${i}`, virtualParentChain: `built-in/V${i}`,
+  }));
+  api['virtualgroup/list'] = { items, total: items.length };
+  await login();
+  const loads = () => ['group/getgrouptree', 'virtualgroup/list'].map(key => calls.filter(c => c.key === key).length);
+  const row = name => page.locator('.group-name').getByText(name, { exact: true });
+  await row('V0').waitFor();
+  assert.equal(calls.find(c => c.key === 'virtualgroup/list').url.searchParams.get('all'), 'true');
+  assert.deepEqual(loads(), [1, 1]);
+  await page.locator('.n-pagination-item').filter({ hasText: /^2$/ }).click();
+  await row('V18').waitFor();
+  assert.deepEqual(loads(), [1, 1]);
+  items[18].name = 'Changed';
+  await button('刷新当前页').click();
+  await row('Changed').waitFor();
+  assert.deepEqual(loads(), [2, 2]);
+  await button('刷新并返回第一页').click();
+  await row('V0').waitFor();
+  assert.deepEqual(loads(), [3, 3]);
+});
+
+test('User tree keeps expanded branches when switching filters, refreshing and paging users', async t => {
+  const { api, login, page, calls, button } = await fixture(t);
+  const org = api['group/getgrouptree'][0];
+  org.children[0].children = [{ id: 3, name: 'leaf', parentId: 2, parentChain: 'built-in/child/leaf' }];
+  org.children[0].isLeaf = false;
+  api['virtualgroup/list'] = { items: [{ id: 17, name: 'Review', rootGroupId: 1, virtualParentChain: 'built-in/Review' }], total: 1 };
+  api['user/list'] = ({ searchParams }) => {
+    const virtual = searchParams.get('virtualGroupId');
+    const selected = virtual || searchParams.get('parentChain') || 'unfiltered';
+    return { items: [{ id: 'test', name: `${selected} page ${searchParams.get('page')}`, groupName: 'leaf', virtualGroupNames: ['Review'] }], total: 24 };
+  };
+  await login('/management/user');
+  const tree = page.locator('.user-page__tree');
+  const node = label => tree.getByText(label, { exact: true });
+  const row = label => tree.locator('.n-tree-node').filter({ has: page.getByText(label, { exact: true }) });
+  const table = page.locator('.app-table');
+  const users = () => calls.filter(c => c.key === 'user/list');
+  const loaded = name => table.getByText(name, { exact: true }).waitFor();
+  await row('built-in').locator('.n-tree-node-switcher').click();
+  await row('child').locator('.n-tree-node-switcher').click();
+  await node('leaf').waitFor();
+  assert.equal(users().length, 1);
+  await node('leaf').click();
+  await loaded('built-in/child/leaf page 1');
+  assert.equal(await tree.locator('.n-tree-node-switcher--expanded').count(), 3);
+  await node('child').click();
+  await loaded('built-in/child page 1');
+  await node('leaf').waitFor();
+  await row('Review').getByText('虚拟', { exact: true }).waitFor();
+  await node('Review').click();
+  await loaded('17 page 1');
+  assert.equal(users().at(-1).url.searchParams.has('parentChain'), false);
+  await node('Review').click();
+  await page.locator('.n-pagination-item').filter({ hasText: /^2$/ }).click();
+  await loaded('17 page 2');
+  assert.equal(users().length, 5);
+  await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === '/api/user/list'),
+    button('刷新当前页').click(),
+  ]);
+  await tree.locator('.n-tree-node--selected').getByText('Review', { exact: true }).waitFor();
+  await node('leaf').waitFor();
+  await node('root').click();
+  await loaded('unfiltered page 1');
+  await node('leaf').waitFor();
+  assert.equal(calls.filter(c => c.key === 'group/getgrouptree').length, 1);
+  assert.equal(calls.filter(c => c.key === 'virtualgroup/list').length, 1);
+});
+
+test('User tree shows virtual-only children without offering them as physical import targets', async t => {
+  const { api, login, page, calls, button } = await fixture(t);
+  api['group/getgrouptree'].push({ id: 7, name: 'VGDemo', parentId: 0, parentChain: 'VGDemo', isLeaf: true });
+  api['virtualgroup/list'] = { items: [
+    { id: 17, name: 'Project A', rootGroupId: 7, virtualParentChain: 'VGDemo/Project A' },
+    { id: 18, name: 'Project B', rootGroupId: 7, virtualParentChain: 'VGDemo/Project B' },
+  ], total: 2 };
+  await login('/management/user');
+  const tree = page.locator('.user-page__tree');
+  await tree.getByText('VGDemo', { exact: true }).click();
+  await tree.getByText('Project B', { exact: true }).waitFor();
+  const project = tree.getByText('Project A', { exact: true });
+  await project.click();
+  await project.click({ button: 'right' });
+  assert.equal(await page.getByText('添加子群组', { exact: true }).count(), 0);
+  assert.equal(calls.filter(c => c.key === 'user/list').at(-1).url.searchParams.get('virtualGroupId'), '17');
+  await button('导入用户').click();
+  await page.locator('.user-import .n-select').click();
+  await page.locator('.n-base-select-option').filter({ hasText: 'VGDemo' }).first().waitFor();
+  assert.equal(await page.locator('.n-base-select-option').filter({ hasText: 'Project' }).count(), 0);
+});
+
+test('User rows show virtual groups separately and export all names without reading individual memberships', async t => {
+  const { api, login, page, calls, button } = await fixture(t);
+  organization(api);
+  api['virtualgroup/list'] = { items: [{ id: 17, name: 'Review', rootGroupId: 7, virtualParentChain: 'team/Review' }], total: 1 };
+  api['user/list'] = { total: 2, items: [
+    { id: '001', name: 'Alice', groupName: 'ops', virtualGroupNames: ['Review', 'QA', 'Accounting'], virtualGroupIds: ['not-exported'] },
+    { id: '002', name: 'Bob', groupName: 'ops', virtualGroupNames: [] },
+  ] };
+  await login('/management/user');
+  const table = page.locator('.app-table');
+  await page.locator('.user-page__tree').getByText('Review', { exact: true }).waitFor();
+  assert.equal(calls.find(c => c.key === 'virtualgroup/list').url.searchParams.get('rootGroupId'), '7');
+  await table.getByText('虚拟群组', { exact: true }).waitFor();
+  const alice = table.getByRole('row').filter({ hasText: 'Alice' });
+  await alice.getByText('ops', { exact: true }).waitFor();
+  await alice.getByText('Review', { exact: true }).waitFor();
+  await alice.getByText('QA', { exact: true }).waitFor();
+  await table.getByRole('row').filter({ hasText: 'Bob' }).getByText('—', { exact: true }).waitFor();
+  await alice.getByRole('button', { name: '+1' }).click();
+  await page.getByText('Accounting', { exact: true }).waitFor();
+  const [file] = await Promise.all([page.waitForEvent('download'), button('导出当前页 CSV').click()]);
+  const csv = await readFile(await file.path(), 'utf8');
+  assert.match(csv, /"虚拟群组"/);
+  assert.match(csv, /"Review; QA; Accounting"/);
+  assert.doesNotMatch(csv, /not-exported/);
+  assert.ok(!calls.some(c => c.key === 'virtualgroup' || c.key === 'virtualgroup/candidates'));
 });
 
 test('Group children appear once; only displayed, exportable fields reach the CSV', async t => {

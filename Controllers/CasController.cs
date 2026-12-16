@@ -183,7 +183,7 @@ public class CasController(AuthCenterDbContext authCenterDbContext, IDistributed
         if (user is null || !AccountSecurity.IsCurrent(user, ticket.SecurityStamp)
             || await ApplicationRolePolicy.AuthorizedRolesAsync(_authCenterDbContext, application, user) is not { } roles) return null;
         var rootId = GroupHierarchy.RootId(user);
-        if (!await _authCenterDbContext.Group.AnyAsync(g => g.Id == rootId && g.Name == ticket.GroupName && g.ParentId == 0))
+        if (!await _authCenterDbContext.PhysicalGroups.AnyAsync(g => g.Id == rootId && g.Name == ticket.GroupName && g.ParentId == 0))
             return null;
         // A reusable proxy grant can outlive changes to the group's default roles.
         user.Roles = roles;

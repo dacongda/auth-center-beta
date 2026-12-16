@@ -24,7 +24,7 @@ namespace AuthCenter.Controllers
             var url = Request.Scheme + "://" + Request.Host.Value;
 
             var (application, _) = LoginApplicationRoute.Resolve(_authCenterDbContext.Application.AsNoTracking()
-                .Include(app => app.Cert), _authCenterDbContext.Group.AsNoTracking(), clientId);
+                .Include(app => app.Cert), _authCenterDbContext.PhysicalGroups.AsNoTracking(), clientId, _authCenterDbContext.VirtualGroups);
             if (application == null)
             {
                 return new NotFoundResult();

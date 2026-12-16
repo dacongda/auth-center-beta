@@ -44,7 +44,8 @@ namespace AuthCenter.Handler
                                  select new
                                  {
                                      User = u,
-                                     App = new Application { GroupIds = app.GroupIds, GroupRoleRules = app.GroupRoleRules }
+                                     App = new Application { GroupIds = app.GroupIds, GroupRoleRules = app.GroupRoleRules,
+                                         VirtualGroupIds = app.VirtualGroupIds }
                                  }).FirstOrDefaultAsync();
             if (current is null || !AccountSecurity.IsCurrent(current.User, cached.SecurityStamp)
                 || !await ApplicationRolePolicy.MatchesRulesAsync(_authCenterDbContext, current.App, current.User))

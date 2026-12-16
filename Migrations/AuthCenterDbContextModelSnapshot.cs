@@ -117,6 +117,13 @@ namespace AuthCenter.Migrations
                         .HasColumnType("text[]")
                         .HasColumnName("scopes");
 
+                    b.PrimitiveCollection<int[]>("VirtualGroupIds")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer[]")
+                        .HasColumnName("virtual_group_ids")
+                        .HasDefaultValueSql("'{}'::integer[]");
+
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
@@ -234,6 +241,8 @@ namespace AuthCenter.Migrations
                         .HasColumnType("text")
                         .HasColumnName("name");
 
+                    b.Property<bool>("IsVirtual").HasColumnType("boolean").HasColumnName("is_virtual");
+
                     b.Property<string>("ParentChain")
                         .IsRequired()
                         .HasColumnType("text")
@@ -259,9 +268,11 @@ namespace AuthCenter.Migrations
 
                     b.HasIndex("Name")
                         .IsUnique()
-                        .HasDatabaseName("ix_group_name");
+                        .HasDatabaseName("ix_group_name")
+                        .HasFilter("NOT is_virtual");
 
                     b.ToTable("group", (string)null);
+                    b.HasDiscriminator<bool>("IsVirtual").HasValue(false);
                 });
 
             modelBuilder.Entity("AuthCenter.Models.Provider", b =>
@@ -512,6 +523,10 @@ namespace AuthCenter.Migrations
                         .HasColumnType("text[]")
                         .HasColumnName("roles");
 
+                    b.PrimitiveCollection<int[]>("VirtualGroupIds")
+                        .IsRequired().ValueGeneratedOnAdd().HasColumnType("integer[]")
+                        .HasColumnName("virtual_group_ids").HasDefaultValueSql("'{}'::integer[]");
+
                     b.Property<string>("SecurityStamp")
                         .IsConcurrencyToken()
                         .IsRequired()
@@ -542,6 +557,8 @@ namespace AuthCenter.Migrations
                     b.HasIndex("Phone")
                         .IsUnique()
                         .HasDatabaseName("ix_user_phone");
+
+                    b.HasIndex("VirtualGroupIds").HasDatabaseName("ix_user_virtual_group_ids").HasMethod("gin");
 
                     b.ToTable("user", (string)null);
                 });
@@ -681,6 +698,15 @@ namespace AuthCenter.Migrations
                         .HasDatabaseName("ix_user_thirdpart_infos_third_part_id");
 
                     b.ToTable("user_thirdpart_infos", (string)null);
+                });
+
+            modelBuilder.Entity("AuthCenter.Models.VirtualGroup", b =>
+                {
+                    b.HasBaseType("AuthCenter.Models.Group");
+                    b.Property<int>("RootGroupId").HasColumnType("integer").HasColumnName("virtual_parent_id");
+                    b.Property<string>("VirtualParentChain").IsRequired().HasColumnType("text").HasColumnName("virtual_parent_chain");
+                    b.HasIndex("RootGroupId", "Name").IsUnique().HasDatabaseName("ix_group_virtual_parent_id_name").HasFilter("is_virtual");
+                    b.HasDiscriminator().HasValue(true);
                 });
 
             modelBuilder.Entity("AuthCenter.Models.WebAuthnCredential", b =>
@@ -1172,6 +1198,13 @@ namespace AuthCenter.Migrations
                         .IsRequired()
                         .HasConstraintName("fk_user_ssh_keys_user_user_id");
                 });
+            modelBuilder.Entity("AuthCenter.Models.VirtualGroup", b =>
+                {
+                    b.HasOne("AuthCenter.Models.Group", "RootGroup").WithMany().HasForeignKey("RootGroupId")
+                        .OnDelete(DeleteBehavior.Restrict).IsRequired().HasConstraintName("fk_group_group_virtual_parent_id");
+                    b.Navigation("RootGroup");
+                });
+
 #pragma warning restore 612, 618
         }
     }

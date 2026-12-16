@@ -19,7 +19,7 @@ public sealed class ManagementScope
 
     private ManagementScope(User? user)
     {
-        if (user is not { IsForbidden: false, Group: { Id: > 0 } group } || user.GroupId != group.Id) return;
+        if (user is not { IsForbidden: false, Group: { Id: > 0, IsVirtual: false } group } || user.GroupId != group.Id) return;
         _groupId = group.Id;
         IsAdmin = user.IsAdmin && group.ParentId == 0;
         IsPlatform = IsAdmin && GroupHierarchy.IsBuiltIn(group);
@@ -33,11 +33,11 @@ public sealed class ManagementScope
 
     public IQueryable<Group> Groups(AuthCenterDbContext db)
     {
-        if (IsPlatform) return db.Group;
-        if (_groupId is not int id) return db.Group.Where(_ => false);
+        if (IsPlatform) return db.PhysicalGroups;
+        if (_groupId is not int id) return db.PhysicalGroups.Where(_ => false);
         // Account settings only need the user's own ancestry to display inherited roles.
         var ids = IsAdmin ? ManagedIds(db) : GroupHierarchy.AncestorIds(db, id);
-        return db.Group.Where(g => ids.Contains(g.Id));
+        return db.PhysicalGroups.Where(g => ids.Contains(g.Id));
     }
 
     public IQueryable<User> Users(AuthCenterDbContext db)
@@ -55,13 +55,21 @@ public sealed class ManagementScope
         return Groups(db).AnyAsync(g => g.Id == groupId);
     }
 
+    public IQueryable<VirtualGroup> VirtualGroups(AuthCenterDbContext db)
+    {
+        var groups = db.VirtualGroups.Where(g => !g.RootGroup.IsVirtual && g.RootGroup.ParentId == 0);
+        return IsPlatform ? groups : groups.Where(g => g.RootGroupId == ManagementGroupId);
+    }
+
     public IQueryable<Application> Applications(AuthCenterDbContext db)
     {
         if (IsPlatform) return db.Application;
         if (!IsAdmin) return db.Application.Where(_ => false);
         var ids = ManagedIds(db);
         // Login authorization is not ownership. A shared client (including its secret) is platform-only.
-        return db.Application.Where(app => app.GroupIds.Length > 0 && app.GroupIds.All(id => ids.Contains(id))
+        var virtualIds = VirtualGroups(db).Select(g => g.Id);
+        return db.Application.Where(app => (app.GroupIds.Length > 0 || app.VirtualGroupIds.Length > 0)
+            && app.GroupIds.All(id => ids.Contains(id)) && app.VirtualGroupIds.All(id => virtualIds.Contains(id))
             && !db.Group.Any(g => g.DefaultApplicationId == app.Id && !ids.Contains(g.Id)));
     }
 }

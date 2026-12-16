@@ -8,7 +8,9 @@ import type { FlatGroup } from '@/utils/group';
 
 import { h } from 'vue';
 
-import { NButton, NPopconfirm, NSpace, NTooltip } from 'naive-ui';
+import { NButton, NPopconfirm, NSpace, NTag, NTooltip } from 'naive-ui';
+
+export type GroupRow = FlatGroup & { isVirtual?: boolean };
 
 export interface GroupColumnContext {
   page: Ref<number>;
@@ -17,9 +19,10 @@ export interface GroupColumnContext {
 
 export interface GroupColumnHandlers {
   t: Translate;
+  canEditPhysical: boolean;
   onAddChild: (row: Group) => void;
-  onDelete: (row: Group) => void;
-  onEdit: (row: Group) => void;
+  onDelete: (row: GroupRow) => void;
+  onEdit: (row: GroupRow) => void;
 }
 
 /** parentChain（root/a/b）→ 层级深度，用于在扁平列表里做缩进 */
@@ -32,7 +35,7 @@ function groupDepth(row: Group): number {
 export function getGroupColumns(
   context: GroupColumnContext,
   handlers: GroupColumnHandlers,
-): DataTableColumns<FlatGroup> {
+): DataTableColumns<GroupRow> {
   const { t } = handlers;
   return [
     {
@@ -51,7 +54,11 @@ export function getGroupColumns(
         h(
           'span',
           { class: `group-name group-name--depth-${Math.min(groupDepth(row), 3)}` },
-          row.name,
+          [
+            h(NTag, { size: 'small', bordered: false, type: row.isVirtual ? 'warning' : 'info' },
+              () => t(row.isVirtual ? 'groups.list.virtual' : 'groups.list.physical')),
+            h('span', row.name),
+          ],
         ),
     },
     { key: 'parentId', title: t('groups.columns.parentId'), width: 100 },
@@ -70,6 +77,7 @@ export function getGroupColumns(
       titleAlign: 'center',
       width: 300,
       render: (row) => {
+        if (!row.isVirtual && !handlers.canEditPhysical) return '—';
         const { hasChildren } = row;
         return h(NSpace, { justify: 'center' }, () => [
           h(
@@ -81,7 +89,7 @@ export function getGroupColumns(
             },
             () => t('common.edit'),
           ),
-          h(
+          !row.isVirtual && h(
             NButton,
             {
               onClick: () => handlers.onAddChild(row),
@@ -94,7 +102,7 @@ export function getGroupColumns(
             NPopconfirm,
             { onPositiveClick: () => handlers.onDelete(row) },
             {
-              default: () => t('groups.list.deleteConfirm', { name: row.name }),
+              default: () => t(row.isVirtual ? 'virtualGroups.deleteConfirm' : 'groups.list.deleteConfirm', { name: row.name }),
               trigger: () =>
                 h(
                   NTooltip,

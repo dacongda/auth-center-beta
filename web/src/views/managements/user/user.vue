@@ -3,9 +3,7 @@ import type { DropdownOption, TreeOption, UploadFileInfo } from 'naive-ui';
 
 import type { Group } from '@/types/models';
 
-import type { UserRow } from './user-data';
-
-import { computed, onMounted, ref } from 'vue';
+import { computed, h, onMounted, ref, shallowRef } from 'vue';
 import { useRouter } from 'vue-router';
 
 import {
@@ -15,15 +13,16 @@ import {
   NSelect,
   NSplit,
   NTable,
+  NTag,
   NTree,
   NUpload,
   NUploadDragger,
   useMessage,
 } from 'naive-ui';
 
-import type { ImportUserFailure, ImportUserResult, ImportUserRow } from '@/api';
+import type { ImportUserFailure, ImportUserResult, ImportUserRow, UserRow } from '@/api';
 
-import { getGroupTreeApi, getUserListApi, importUserApi, removeUserApi } from '@/api';
+import { getUserListApi, importUserApi, removeUserApi } from '@/api';
 import AppPage from '@/components/AppPage.vue';
 import AppTable from '@/components/AppTable.vue';
 import { useTable } from '@/composables/use-table';
@@ -31,30 +30,25 @@ import { t } from '@/locales';
 import { useUserStore } from '@/stores/user';
 
 import { goAddGroup, goEditGroup } from './group-data';
-import { flattenGroups, toGroupTreeOptions } from './group-tree';
+import { flattenGroups, loadGroupCatalog, toGroupTreeOptions } from './group-tree';
 import { goAddUser, goEditUser, getUserColumns } from './user-data';
 
-/**
- * 用户列表：左侧群组树（右键菜单：添加子群组 / 查看群组信息），
- * 右侧用户表格（点击树节点按 parentChain 过滤）。
- */
 const router = useRouter();
 const message = useMessage();
 const userStore = useUserStore();
 
-const rawGroups = ref<Group[]>([]);
-const groupTree = computed(() => toGroupTreeOptions(rawGroups.value, userStore.isPlatformAdmin));
+const rawGroups = shallowRef<Group[]>([]);
+const groupTree = shallowRef<TreeOption[]>([]);
+const selected = ref<{ id: number; isVirtual?: boolean; parentChain?: string }>({ id: userStore.managementGroupId ?? 0 });
+const selectedKeys = computed(() => [selected.value.id]);
+const expandedKeys = ref<number[]>([selected.value.id]);
 
-/** 当前选中节点的 parentChain / 群组 id（root = 不过滤） */
-const currentParentChain = ref<null | string>(null);
-const currentGroupId = ref<null | number>(null);
-
-const { data, loading, pagination, reload, query, handleSorter } = useTable<
-  UserRow,
-  { parentChain: null | string } & Record<string, unknown>
->({
-  extra: () => ({ parentChain: currentParentChain.value }),
-  fetcher: (params) => getUserListApi(params),
+const { data, loading, pagination, reload, query, handleSorter } = useTable<UserRow>({
+  fetcher: (params) => getUserListApi({
+    ...params,
+    parentChain: selected.value.parentChain,
+    virtualGroupId: selected.value.isVirtual ? selected.value.id : undefined,
+  }),
 });
 
 const columns = computed(() =>
@@ -71,21 +65,36 @@ async function handleDelete(row: UserRow): Promise<void> {
   await reload();
 }
 
-/** 只有平台管理员可以在虚拟 root 下查看全部群组和未分组用户。 */
 async function loadGroupTree(): Promise<void> {
   try {
-    rawGroups.value = await getGroupTreeApi(userStore.managementGroupId);
+    const { tree, byRoot } = await loadGroupCatalog(userStore.managementGroupId);
+    rawGroups.value = tree;
+    groupTree.value = toGroupTreeOptions(tree, userStore.isPlatformAdmin, byRoot);
   } catch {
     rawGroups.value = [];
+    groupTree.value = [];
   }
 }
 
-function handleNodeClick(option: TreeOption): void {
+function renderGroupLabel({ option }: { option: TreeOption }) {
+  const name = String(option.name);
+  if (!option.isVirtual) return name;
+  return [
+    h(NTag, { bordered: false, size: 'tiny', type: 'warning', style: 'margin-right: 6px' }, () => t('groups.list.virtual')),
+    h('span', name),
+  ];
+}
+
+function selectGroup(_keys: (number | string)[], [option]: (TreeOption | null)[]): void {
+  if (!option || typeof option.id !== 'number' || option.id === selected.value.id) return;
   dropdownVisible.value = false;
-  const parentChain = typeof option.parentChain === 'string' ? option.parentChain : '';
-  const id = typeof option.id === 'number' ? option.id : 0;
-  currentParentChain.value = parentChain || null;
-  currentGroupId.value = id > 0 ? id : null;
+  // 选中组织时展示其下属和虚拟群组；仅点箭头才收起分支。
+  if (option.children?.length && !expandedKeys.value.includes(option.id)) expandedKeys.value.push(option.id);
+  selected.value = {
+    id: option.id,
+    isVirtual: option.isVirtual === true,
+    parentChain: typeof option.parentChain === 'string' ? option.parentChain : undefined,
+  };
   void reload();
 }
 
@@ -104,6 +113,10 @@ const dropdownOptions = computed<DropdownOption[]>(() => [
 function handleNodeContextMenu(event: MouseEvent, option: TreeOption): void {
   if (!userStore.isPlatformAdmin) return;
   event.preventDefault();
+  if (option.isVirtual) {
+    dropdownVisible.value = false;
+    return;
+  }
   const id = typeof option.id === 'number' ? option.id : 0;
   contextGroup.value = { id, name: String(option.name ?? '') };
   dropdownX.value = event.clientX;
@@ -113,7 +126,6 @@ function handleNodeContextMenu(event: MouseEvent, option: TreeOption): void {
 
 function nodeProps({ option }: { option: TreeOption }) {
   return {
-    onClick: () => handleNodeClick(option),
     onContextmenu: (event: MouseEvent) => handleNodeContextMenu(event, option),
   };
 }
@@ -171,7 +183,7 @@ function openImport(): void {
   successImportList.value = [];
   failImportList.value = [];
   importSummary.value = null;
-  importGroupId.value = currentGroupId.value ?? userStore.managementGroupId;
+  importGroupId.value = selected.value.isVirtual ? null : selected.value.id || null;
 }
 
 async function handleImportUser(): Promise<void> {
@@ -229,15 +241,18 @@ onMounted(() => {
           </NButton>
           <div class="user-page__tree">
             <NTree
+              v-model:expanded-keys="expandedKeys"
+              :cancelable="false"
               :data="groupTree"
-              :default-expanded-keys="[userStore.managementGroupId ?? 0]"
-              :default-selected-keys="[userStore.managementGroupId ?? 0]"
+              :selected-keys="selectedKeys"
               :node-props="nodeProps"
+              :render-label="renderGroupLabel"
               children-field="children"
               key-field="id"
               label-field="name"
               selectable
               show-line
+              @update:selected-keys="selectGroup"
             />
           </div>
         </div>

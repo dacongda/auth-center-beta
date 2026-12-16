@@ -18,6 +18,8 @@ namespace AuthCenter.Data
         public DbSet<Application> Application { get; set; } = default!;
         public DbSet<Cert> Cert { get; set; } = default!;
         public DbSet<Group> Group { get; set; } = default!;
+        public IQueryable<Group> PhysicalGroups => Group.Where(g => !g.IsVirtual);
+        public DbSet<VirtualGroup> VirtualGroups { get; set; } = default!;
         public DbSet<Provider> Provider { get; set; } = default!;
         public DbSet<WebAuthnCredential> WebAuthnCredential { get; set; } = default!;
         public DbSet<UserThirdpartInfo> UserThirdpartInfos { get; set; } = default!;
@@ -49,7 +51,22 @@ namespace AuthCenter.Data
                 key.HasOne<User>().WithMany().HasForeignKey(k => k.UserId)
                     .OnDelete(DeleteBehavior.Cascade);
             });
-            modelBuilder.Entity<Group>().Property(g => g.AllowBulkSshKeys).HasDefaultValue(false);
+            modelBuilder.Entity<Group>(group =>
+            {
+                group.Property(g => g.AllowBulkSshKeys).HasDefaultValue(false);
+                group.HasDiscriminator(g => g.IsVirtual).HasValue<Group>(false).HasValue<VirtualGroup>(true);
+                group.HasIndex(g => g.Name).IsUnique().HasFilter("NOT is_virtual");
+            });
+            modelBuilder.Entity<Application>().Property(a => a.VirtualGroupIds)
+                .IsRequired().HasDefaultValueSql("'{}'::integer[]");
+            modelBuilder.Entity<VirtualGroup>(group =>
+            {
+                group.Property(g => g.RootGroupId).HasColumnName("virtual_parent_id");
+                group.HasIndex(g => new { g.RootGroupId, g.Name }).IsUnique().HasFilter("is_virtual");
+                group.HasOne(g => g.RootGroup).WithMany().HasForeignKey(g => g.RootGroupId).OnDelete(DeleteBehavior.Restrict);
+            });
+            modelBuilder.Entity<User>().Property(u => u.VirtualGroupIds).HasDefaultValueSql("'{}'::integer[]");
+            modelBuilder.Entity<User>().HasIndex(u => u.VirtualGroupIds).HasMethod("gin");
 
             // 群组用户一对多关系
             modelBuilder.Entity<Group>()
@@ -147,7 +164,7 @@ namespace AuthCenter.Data
                         context.SaveChanges();
                     }
 
-                    var defaultGroup = context.Set<Group>().FirstOrDefault(g => g.Name == ManagementScope.BuiltInName);
+                    var defaultGroup = context.Set<Group>().FirstOrDefault(g => !g.IsVirtual && g.Name == ManagementScope.BuiltInName);
                     if (defaultGroup == null)
                     {
                         defaultGroup = new Group

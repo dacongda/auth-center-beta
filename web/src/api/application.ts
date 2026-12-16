@@ -16,12 +16,20 @@ export function getApplicationApi(params: { id: number }) {
   return http.get<ApplicationDetail>('/application', { params });
 }
 
+export interface ApplicationVirtualGroupOption {
+  id: number;
+  name: string;
+  rootGroupId: number;
+  rootGroupName: string;
+}
+
 /** 应用表单的只读候选项，不需要证书或身份提供者的管理权限。 */
 export function getApplicationOptionsApi() {
   return http.get<{
     certs: CertOption[];
     groupMemberRoles?: Record<number, string[]>;
     providers: ProviderOption[];
+    virtualGroups?: ApplicationVirtualGroupOption[];
   }>('/application/options');
 }
 

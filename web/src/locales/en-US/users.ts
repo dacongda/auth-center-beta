@@ -29,6 +29,8 @@ const enUS: typeof zhCN = {
     list: {
       addChild: 'Add subgroup',
       addGroup: 'Add group',
+      physical: 'Regular',
+      virtual: 'Virtual',
       deleteChildrenFirst: 'Delete the subgroups first',
       deleteConfirm: 'Delete group {name}?',
       refreshChain: 'Refresh group chain',
@@ -40,10 +42,23 @@ const enUS: typeof zhCN = {
       parentSelf: 'The current group cannot be selected',
     },
   },
+  virtualGroups: {
+    add: 'Add virtual group',
+    deleteConfirm: 'Delete virtual group “{name}”? Member accounts will not be deleted.',
+    description: 'Choose members from different subgroups in the same organization. Users can join multiple virtual groups without changing their home group. Virtual groups do not inherit parent roles.',
+    edit: 'Edit virtual group',
+    members: 'Members',
+    name: 'Virtual group name',
+    nameRequired: 'Enter a virtual group name',
+    organization: 'Organization',
+    organizationRequired: 'Select a top-level group',
+    search: 'Search by user ID or name. Select one or more users.',
+  },
   users: {
     columns: {
       email: 'Email',
-      groupName: 'Group',
+      groupName: 'Home group',
+      virtualGroupNames: 'Virtual groups',
       id: 'ID',
       isAdmin: 'User type',
       name: 'Username',
@@ -51,7 +66,7 @@ const enUS: typeof zhCN = {
     },
     form: {
       addTitle: 'Add user',
-      adminHint: 'Only direct members of a top-level group can be administrators. Administrators in built-in manage the platform. Others can only manage users and dedicated applications in their organization and its subgroups.',
+      adminHint: 'Only direct members of a top-level group can be administrators. Administrators in built-in manage the platform. Others can only manage users, virtual groups and dedicated applications in their organization and its subgroups.',
       back: 'Go back',
       editTitle: 'Edit user',
       email: 'Email',

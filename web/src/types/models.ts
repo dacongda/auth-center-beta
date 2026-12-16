@@ -159,6 +159,7 @@ export interface ApplicationDetail extends BaseModel {
   certId?: null | number;
   groupIds?: number[];
   groupRoleRules?: GroupRoleRule[];
+  virtualGroupIds?: number[];
   redirectUrls?: string[];
   expiredSecond?: number;
   accessExpiredSecond?: number;

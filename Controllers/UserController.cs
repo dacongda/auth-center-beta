@@ -44,22 +44,45 @@ namespace AuthCenter.Controllers
 
         [HttpGet("list", Name = "GetUserList")]
         [Authorize(Roles = "admin")]
-        public JSONResult List(int page, int pageSize, string? parentChain, string? sortBy, string? sortOrder)
+        public JSONResult List(int page, int pageSize, string? parentChain, string? sortBy, string? sortOrder,
+            int? virtualGroupId = null)
         {
-
-            var query = Scope.Users(_authCenterDbContext).AsNoTracking();
+            var scope = Scope;
+            var query = scope.Users(_authCenterDbContext).AsNoTracking();
             if (parentChain != null)
             {
                 query = query.Where(u => u.Group != null && (u.Group.ParentChain == parentChain
                     || u.Group.ParentChain.StartsWith(parentChain + "/")));
             }
+            if (virtualGroupId is int id)
+            {
+                // Filter before counting/paging. Keep array containment indexable, and disregard stale IDs.
+                var roots = scope.VirtualGroups(_authCenterDbContext).Where(g => g.Id == id).Select(g => g.RootGroupId);
+                query = query.Where(u => u.VirtualGroupIds.Contains(id) && u.Group != null && !u.Group.IsVirtual
+                    && roots.Contains(u.Group.ParentId == 0 ? u.Group.Id : u.Group.TopId ?? 0));
+            }
             var count = query.Count();
-            var list = query.OrderBy(e => e.Id).Skip((page - 1) * pageSize)
+            var users = query.OrderBy(e => e.Id).Skip((page - 1) * pageSize)
                 .Take(pageSize).Select(user => new
                 {
                     user.Id, user.Email, user.Name, user.Phone, user.GroupId, groupName = user.Group!.Name,
+                    user.VirtualGroupIds,
+                    rootId = user.Group == null || user.Group.IsVirtual ? 0
+                        : user.Group.ParentId == 0 ? user.Group.Id : user.Group.TopId ?? 0,
                     isAdmin = user.IsAdmin && user.Group != null && user.Group.ParentId == 0
                 }).ToList();
+
+            // Resolve only IDs on this page. A stale membership must not show a different organization's name.
+            var ids = users.SelectMany(u => u.VirtualGroupIds).Distinct().ToArray();
+            Dictionary<(int RootId, int Id), string> names = ids.Length == 0 ? [] : scope.VirtualGroups(_authCenterDbContext)
+                .Where(g => ids.Contains(g.Id)).Select(g => new { g.RootGroupId, g.Id, g.Name })
+                .ToDictionary(g => (g.RootGroupId, g.Id), g => g.Name);
+            var list = users.Select(u => new
+            {
+                u.Id, u.Email, u.Name, u.Phone, u.GroupId, u.groupName, u.isAdmin,
+                virtualGroupNames = u.VirtualGroupIds.Select(id => names.GetValueOrDefault((u.rootId, id)))
+                    .OfType<string>().ToArray()
+            }).ToList();
             return JSONResult.ResponseList(list, count);
         }
 
@@ -203,6 +226,9 @@ namespace AuthCenter.Controllers
                     sessions = await _authCenterDbContext.UserSessions.Where(s => changedIds.Contains(s.UserId)).AsNoTracking().ToListAsync();
                     await _authCenterDbContext.UserSessions.Where(s => changedIds.Contains(s.UserId)).ExecuteDeleteAsync();
                     await _authCenterDbContext.SaveChangesAsync();
+                    if (groupId.HasValue && changedIds.Count > 0)
+                        await GroupHierarchy.OutOfScopeMemberships(_authCenterDbContext).Where(u => changedIds.Contains(u.Id))
+                            .ExecuteUpdateAsync(s => s.SetProperty(u => u.VirtualGroupIds, Array.Empty<int>()));
                     await transaction.CommitAsync();
                 }
                 catch (DbUpdateException)
@@ -239,6 +265,7 @@ namespace AuthCenter.Controllers
 
             var user = await EditableUsers.FirstOrDefaultAsync(u => u.Id == request.Id);
             if (user is null) return JSONResult.ResponseError("无此用户");
+            var oldGroupId = user.GroupId;
             var changed = AccountSecurity.ApplyUpdate(user, request, User);
             List<UserSession> sessions = [];
             await using (var transaction = await _authCenterDbContext.Database.BeginTransactionAsync())
@@ -251,6 +278,9 @@ namespace AuthCenter.Controllers
                         await _authCenterDbContext.UserSessions.Where(s => s.UserId == user.Id).ExecuteDeleteAsync();
                     }
                     await _authCenterDbContext.SaveChangesAsync();
+                    if (oldGroupId != user.GroupId)
+                        await GroupHierarchy.OutOfScopeMemberships(_authCenterDbContext).Where(u => u.Id == user.Id)
+                            .ExecuteUpdateAsync(s => s.SetProperty(u => u.VirtualGroupIds, Array.Empty<int>()));
                     await transaction.CommitAsync();
                 }
                 catch (DbUpdateException)

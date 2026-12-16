@@ -1,19 +1,24 @@
 import type { DataTableColumns } from 'naive-ui';
 import type { Router } from 'vue-router';
 
+import type { UserRow } from '@/api/user';
 import type { Translate } from '@/locales';
-import type { User } from '@/types/models';
 
 import { h } from 'vue';
 
-import { NButton, NPopconfirm, NSpace, NTag } from 'naive-ui';
+import { NButton, NEllipsis, NPopconfirm, NPopover, NSpace, NTag } from 'naive-ui';
 
-/**
- * 用户列表行：后端 /user/list 直接投影出 groupName（不是嵌套的 group 对象），
- * 在 User 模型上补一个可选字段，避免列渲染里到处做类型断言。
- */
-export interface UserRow extends User {
-  groupName?: null | string;
+function renderVirtualGroups({ virtualGroupNames: names }: UserRow) {
+  if (!names?.length) return '—';
+  const tag = (name: string) => h(NTag, { key: name, type: 'warning', size: 'small', bordered: false },
+    () => h(NEllipsis, { style: 'max-width: 136px' }, () => name));
+  return h(NSpace, { size: 4, align: 'center' }, () => [
+    ...names.slice(0, 2).map(tag),
+    names.length > 2 && h(NPopover, { trigger: 'click', scrollable: true, style: 'max-width: 320px; max-height: 240px' }, {
+      trigger: () => h(NButton, { text: true, size: 'small' }, () => `+${names.length - 2}`),
+      default: () => h(NSpace, { size: 4 }, () => names.slice(2).map(tag)),
+    }),
+  ]);
 }
 
 export interface UserColumnHandlers {
@@ -28,11 +33,12 @@ export function getUserColumns(
 ): DataTableColumns<UserRow> {
   const { t } = handlers;
   return [
-    { key: 'id', title: t('users.columns.id'), width: 160 },
-    { key: 'name', minWidth: 140, title: t('users.columns.name') },
+    { key: 'id', title: t('users.columns.id'), width: 140 },
+    { key: 'name', minWidth: 120, title: t('users.columns.name') },
+    { key: 'groupName', minWidth: 120, title: t('users.columns.groupName') },
+    { key: 'virtualGroupNames', minWidth: 200, title: t('users.columns.virtualGroupNames'), render: renderVirtualGroups },
     { ellipsis: { tooltip: true }, key: 'email', minWidth: 200, title: t('users.columns.email') },
     { key: 'phone', minWidth: 150, title: t('users.columns.phone') },
-    { key: 'groupName', minWidth: 140, title: t('users.columns.groupName') },
     {
       key: 'isAdmin',
       title: t('users.columns.isAdmin'),

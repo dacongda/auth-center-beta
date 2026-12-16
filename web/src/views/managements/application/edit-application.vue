@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import type { ApplicationVirtualGroupOption } from '@/api';
 import type {
   ApplicationDetail,
   Group,
@@ -89,6 +90,7 @@ const certOptions = ref<Record<string, any>[]>([]);
 const providerOptions = ref<Record<string, any>[]>([]);
 const groupTree = ref<Group[]>([]);
 const groupRoleOptions = ref<Record<number, string[]>>({});
+const virtualGroups = ref<ApplicationVirtualGroupOption[]>([]);
 
 /** 认证链接页签里选择的登入群组 */
 const linkGroupName = ref<null | string>(null);
@@ -146,6 +148,7 @@ function createEmptyApplication(): ApplicationDetail {
       primaryColor: defaultPrimaryColor.value,
       radius: String(preferences.state.theme.radius),
     },
+    virtualGroupIds: [],
   };
 }
 
@@ -179,7 +182,7 @@ watch([appId, retryCount], async ([id], _previous, onCleanup) => {
   }
 
   try {
-    const [groups, { providers, certs, groupMemberRoles }, detail] = await Promise.all([
+    const [groups, { providers, certs, groupMemberRoles, virtualGroups: candidates }, detail] = await Promise.all([
       getGroupTreeApi(userStore.managementGroupId),
       getApplicationOptionsApi(),
       id ? getApplicationApi({ id }) : null,
@@ -188,6 +191,9 @@ watch([appId, retryCount], async ([id], _previous, onCleanup) => {
     groupTree.value = groups;
     providerOptions.value = providers ?? [];
     certOptions.value = certs ?? [];
+    virtualGroups.value = (candidates ?? []).filter(
+      (group) => userStore.isPlatformAdmin || group.rootGroupId === userStore.managementGroupId,
+    );
 
     const data = createEmptyApplication();
     if (id) {
@@ -197,7 +203,10 @@ watch([appId, retryCount], async ([id], _previous, onCleanup) => {
       }
       Object.assign(data, detail, { id, loginMethods: detail.loginMethods ?? [] });
     } else {
-      if (userStore.managementGroupId && groups.length) data.groupIds = [userStore.managementGroupId];
+      // 有虚拟群组时让管理员明确选择，避免仅想授权虚拟组却默认放行整个组织。
+      if (userStore.managementGroupId && groups.length && !virtualGroups.value.length) {
+        data.groupIds = [userStore.managementGroupId];
+      }
       data.clientId = crypto.randomUUID().replaceAll('-', '');
       data.clientSecret = crypto.randomUUID().replaceAll('-', '');
       if (certs?.[0]?.id) data.certId = Number(certs[0].id);
@@ -239,9 +248,16 @@ function validRedirect(value?: string, allowWildcard = false): boolean {
  */
 function sanitizeForSubmit(form: ApplicationDetail): null | string {
   if (!form.name?.trim()) return t('applications.validation.nameRequired');
+  form.groupIds ??= [];
+  form.virtualGroupIds ??= [];
   if (!userStore.isPlatformAdmin) {
     const allowedIds = new Set(getFlatGroupTree(groupTree.value).map((group) => group.id));
-    if (!form.groupIds?.length || !form.groupIds.every((id) => id > 0 && allowedIds.has(id))) {
+    const allowedVirtualIds = new Set(virtualGroups.value.map((group) => group.id));
+    if (
+      (!form.groupIds.length && !form.virtualGroupIds.length)
+      || !form.groupIds.every((id) => id > 0 && allowedIds.has(id))
+      || !form.virtualGroupIds.every((id) => id > 0 && allowedVirtualIds.has(id))
+    ) {
       return t('applications.validation.groupsRequired');
     }
   }
@@ -514,15 +530,25 @@ function setRoleFilter(groupId: number, roles: string[] | null) {
   else rules.push({ groupId, roles });
 }
 
-/** 登入群组必须是顶级群组（后端拒绝 ParentId != 0 的群组，见 AuthController.Login） */
-const accessGroupOptions = computed(() =>
-  (groupTree.value as any[])
-    .filter((item) => !item.parentId && form.value.groupIds?.includes(item.id))
-    .map((item) => ({
-      label: String(item.name ?? ''),
-      value: String(item.name ?? ''),
-    })),
+const virtualGroupOptions = computed(() =>
+  virtualGroups.value.map(({ id, name, rootGroupName }) => ({
+    label: `${rootGroupName} / ${name}`,
+    value: id,
+  })),
 );
+
+/** 认证链接使用顶级组织名，虚拟组只提供登录入口，不改动实体组授权。 */
+const accessGroupOptions = computed(() => {
+  const roots = new Map<number, string>();
+  for (const { id, name, parentId } of groupTree.value) {
+    if (id && !parentId && form.value.groupIds?.includes(id)) roots.set(id, name);
+  }
+  const selected = new Set(form.value.virtualGroupIds);
+  for (const { id, rootGroupId, rootGroupName } of virtualGroups.value) {
+    if (selected.has(id)) roots.set(rootGroupId, rootGroupName);
+  }
+  return Array.from(roots.values(), (name) => ({ label: name, value: name }));
+});
 
 watch(accessGroupOptions, (options) => {
   if (!options.some(({ value }) => value === linkGroupName.value)) {
@@ -642,7 +668,7 @@ const previewApplication = computed<ApplicationDetail>(() => {
                 <NFormItem
                   :label="t('applications.form.basic.availableGroups')"
                   :feedback="t('applications.form.basic.availableGroupsHint')"
-                  :required="!userStore.isPlatformAdmin"
+                  :required="!userStore.isPlatformAdmin && !virtualGroupOptions.length"
                 >
                   <NTreeSelect
                     v-model:value="form.groupIds"
@@ -652,6 +678,20 @@ const previewApplication = computed<ApplicationDetail>(() => {
                     label-field="name"
                     multiple
                     :options="groupTreeOptions"
+                  />
+                </NFormItem>
+                <NFormItem
+                  :label="t('applications.form.basic.availableVirtualGroups')"
+                  :feedback="t('applications.form.basic.availableVirtualGroupsHint')"
+                >
+                  <NSelect
+                    v-model:value="form.virtualGroupIds"
+                    clearable
+                    filterable
+                    multiple
+                    :disabled="!virtualGroupOptions.length && !form.virtualGroupIds?.length"
+                    :options="virtualGroupOptions"
+                    :placeholder="virtualGroupOptions.length ? t('applications.form.basic.virtualGroupPlaceholder') : t('common.none')"
                   />
                 </NFormItem>
                 <NFormItem
