@@ -171,7 +171,7 @@ export const providerFieldArray: Record<string, Record<string, ProviderField[]>>
       { labelKey: 'providers.form.field.username', name: 'clientId' },
       { labelKey: 'providers.form.field.password', name: 'clientSecret' },
       { labelKey: 'providers.form.field.smtpServer', name: 'configureUrl' },
-      { default: 463, labelKey: 'providers.form.field.port', name: 'port' },
+      { default: 465, labelKey: 'providers.form.field.port', name: 'port' },
       { default: false, labelKey: 'providers.form.field.enableEncryption', name: 'enableSSL' },
       { labelKey: 'providers.form.field.subject', name: 'subject' },
       { labelKey: 'providers.form.field.emailBody', name: 'body' },

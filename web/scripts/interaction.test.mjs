@@ -806,6 +806,19 @@ test('SMTP defaults are not submitted as captcha, storage or OIDC settings', asy
   }
 });
 
+test('SMTP defaults to port 465 with implicit TLS', async t => {
+  const { login, page, go, button, capture } = await fixture(t);
+  await login('/auth-safe/provider');
+  await go('/auth-safe/add-provider');
+  await page.locator('.n-form input:visible').first().fill('smtp-fixture');
+  await page.locator('.n-form .n-select').first().click();
+  await page.locator('.n-base-select-option:visible').filter({ hasText: '邮件' }).first().click();
+  const body = await capture('provider', () => button('提交').click());
+  assert.equal(body.subType, 'SMTP');
+  assert.equal(body.port, 465);
+  assert.equal(body.enableSSL, false);
+});
+
 test('The application editor displays the saved signing certificate before opening the selector', async t => {
   const { api, app, login, page } = await fixture(t);
   app.certId = 2;
