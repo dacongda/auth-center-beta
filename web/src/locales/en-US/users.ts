@@ -45,6 +45,7 @@ const enUS: typeof zhCN = {
     validation: {
       displayNameRequired: 'Enter a display name',
       nameRequired: 'Enter a group name',
+      parentRequired: 'Select a parent group in this organization',
       parentSelf: 'The current group cannot be selected',
     },
   },

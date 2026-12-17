@@ -104,21 +104,27 @@ function selectGroup(_keys: (number | string)[], [option]: (TreeOption | null)[]
 const dropdownVisible = ref(false);
 const dropdownX = ref(0);
 const dropdownY = ref(0);
-const contextGroup = ref<null | { id: number; name: string }>(null);
-const dropdownOptions = computed<DropdownOption[]>(() => [
-  { key: 'add', label: t('users.tree.addChildGroup') },
-  { disabled: contextGroup.value?.id === 0, key: 'view', label: t('users.tree.viewGroupInfo') },
-]);
+const contextGroup = ref<null | { id: number; name: string; parentId: number }>(null);
+const dropdownOptions = computed<DropdownOption[]>(() => {
+  const group = contextGroup.value;
+  const canView = !!group && group.id !== 0
+    && (userStore.isPlatformAdmin || group.parentId !== 0);
+  return [
+    { key: 'add', label: t('users.tree.addChildGroup') },
+    { disabled: !canView, key: 'view', label: t('users.tree.viewGroupInfo') },
+  ];
+});
 
 function handleNodeContextMenu(event: MouseEvent, option: TreeOption): void {
-  if (!userStore.isPlatformAdmin) return;
+  if (!userStore.isAdmin) return;
   event.preventDefault();
   if (option.isVirtual) {
     dropdownVisible.value = false;
     return;
   }
   const id = typeof option.id === 'number' ? option.id : 0;
-  contextGroup.value = { id, name: String(option.name ?? '') };
+  const parentId = typeof option.parentId === 'number' ? option.parentId : 0;
+  contextGroup.value = { id, name: String(option.name ?? ''), parentId };
   dropdownX.value = event.clientX;
   dropdownY.value = event.clientY;
   dropdownVisible.value = true;

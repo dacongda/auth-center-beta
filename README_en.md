@@ -39,7 +39,7 @@ A single ASP.NET Core 10 service hosts the Vue 3 login pages, admin console, and
   - Built-in rate limiting on login and verification endpoints, session invalidation via security stamp on password/MFA/permission changes, session listing, and token revocation.
 - **Application, Group & User Administration**
   - Register multiple client applications with independent redirect URIs, scopes, signing certificates (RSA / ECDSA), token lifetimes, and customizable login page branding.
-  - Only administrators assigned directly to `built-in` manage the platform. Administrators assigned directly to another top-level group manage users in its subtree and applications exclusive to that organization. They have read-only access to login audits for those users. Shared clients remain platform-managed.
+  - Only administrators assigned directly to `built-in` manage the platform. Administrators assigned directly to another top-level group manage users in its subtree, physical subgroups inside that organization, and applications exclusive to that organization. They have read-only access to login audits for those users. Shared clients remain platform-managed.
   - Business roles are inherited from all ancestor groups. Administrators can reset passwords and create or update accounts with the [Excel import template](./web/public/user-import-template.xlsx) within their scope.
 - **Pluggable Providers** (configured in the admin console)
   - **External IdPs**: OAuth 2.0, OIDC, SAML 2.0, and WeChat.

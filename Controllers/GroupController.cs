@@ -14,6 +14,7 @@ namespace AuthCenter.Controllers
     public class GroupController(AuthCenterDbContext authCenterDbContext) : ControllerBase
     {
         private readonly AuthCenterDbContext _authCenterDbContext = authCenterDbContext;
+        private ManagementScope Scope => ManagementScope.Current(HttpContext);
 
         [HttpGet("getGroupTree", Name = "GetGroupTree")]
         [Authorize(Roles = "admin,user")]
@@ -136,19 +137,19 @@ namespace AuthCenter.Controllers
         }
 
         [HttpGet(Name = "GetGroup")]
-        [Authorize(Policy = ManagementScope.PlatformPolicy)]
+        [Authorize(Roles = "admin")]
         public JSONResult Get(int id)
         {
-            var group = _authCenterDbContext.PhysicalGroups.AsNoTracking().FirstOrDefault(g => g.Id == id);
-            return group == null ? JSONResult.ResponseError("群组不存在") : JSONResult.ResponseOk(group);
+            var group = Scope.Groups(_authCenterDbContext).AsNoTracking().FirstOrDefault(g => g.Id == id);
+            return group == null ? JSONResult.ResponseError("群组不存在或无权访问") : JSONResult.ResponseOk(group);
         }
 
         [HttpPost(Name = "AddGroup")]
-        [Authorize(Policy = ManagementScope.PlatformPolicy)]
+        [Authorize(Roles = "admin")]
         public JSONResult Post(Group group) => SaveGroup(group, create: true);
 
         [HttpPut(Name = "UpdateGroup")]
-        [Authorize(Policy = ManagementScope.PlatformPolicy)]
+        [Authorize(Roles = "admin")]
         public JSONResult Put(Group group) => SaveGroup(group, create: false);
 
         private JSONResult SaveGroup(Group input, bool create)
@@ -156,6 +157,14 @@ namespace AuthCenter.Controllers
             // Serialize competing reparent/delete operations. Read only the new ancestors, the actual
             // subtree and possible name conflicts. UNION also terminates on a pre-existing cycle.
             using var transaction = _authCenterDbContext.Database.BeginTransaction(IsolationLevel.Serializable);
+            var scope = Scope;
+            if (!scope.IsAdmin) return JSONResult.ResponseError("无权管理群组");
+            // Organization administrators may only maintain existing subgroups inside their organization.
+            if (!create && !scope.ManageablePhysicalGroups(_authCenterDbContext).Any(g => g.Id == input.Id))
+                return JSONResult.ResponseError("请选择有管理权限的群组");
+            if (!scope.IsPlatform && (input.ParentId <= 0
+                || !scope.Groups(_authCenterDbContext).Any(g => g.Id == input.ParentId)))
+                return JSONResult.ResponseError("请选择有管理权限的群组");
             var id = create ? 0 : input.Id;
             var name = input.Name?.Trim() ?? "";
             var ancestors = GroupHierarchy.AncestorIds(_authCenterDbContext, input.ParentId);
@@ -164,9 +173,7 @@ namespace AuthCenter.Controllers
                 .Where(g => g.Name == name || ancestors.Contains(g.Id) || subtree.Contains(g.Id)).ToList();
             var target = create ? new Group { Name = "" } : groups.FirstOrDefault(g => g.Id == id);
             if (target is null) return JSONResult.ResponseError("原群组不存在");
-            if (input.DefaultApplicationId is int appId && appId != target.DefaultApplicationId
-                && (create || !_authCenterDbContext.Application.ForRoot(_authCenterDbContext, id).Any(a => a.Id == appId)))
-                return JSONResult.ResponseError("默认应用必须已授权该群组");
+            var previousDefaultApplicationId = target.DefaultApplicationId;
 
             var moving = !create && input.ParentId != target.ParentId;
             var enforcingInitialPasswords = !create && input.ParentId == 0 && !target.RequireInitialPasswordChange
@@ -176,6 +183,12 @@ namespace AuthCenter.Controllers
                 return JSONResult.ResponseError("请先处理该组织的虚拟群组再移动");
             var error = GroupHierarchy.Apply(groups, target, input);
             if (error != null) return JSONResult.ResponseError(error);
+            if (input.DefaultApplicationId is int appId && appId != previousDefaultApplicationId)
+            {
+                var rootId = target.ParentId == 0 ? target.Id : target.TopId ?? 0;
+                if (rootId > 0 && !_authCenterDbContext.Application.ForRoot(_authCenterDbContext, rootId).Any(a => a.Id == appId))
+                    return JSONResult.ResponseError("默认应用必须已授权该群组");
+            }
             if (renamingRoot)
                 foreach (var child in _authCenterDbContext.VirtualGroups.Where(g => g.RootGroupId == id))
                     GroupHierarchy.SetVirtualChain(child, target);
@@ -197,10 +210,14 @@ namespace AuthCenter.Controllers
         }
 
         [HttpDelete(Name = "DeleteGroup")]
-        [Authorize(Policy = ManagementScope.PlatformPolicy)]
+        [Authorize(Roles = "admin")]
         public JSONResult Delete(int id)
         {
             using var transaction = _authCenterDbContext.Database.BeginTransaction(IsolationLevel.Serializable);
+            var scope = Scope;
+            if (!scope.IsAdmin) return JSONResult.ResponseError("无权管理群组");
+            if (!scope.ManageablePhysicalGroups(_authCenterDbContext).Any(g => g.Id == id))
+                return JSONResult.ResponseError("群组不存在或无权删除");
             var group = _authCenterDbContext.PhysicalGroups.SingleOrDefault(g => g.Id == id);
             if (group is null) return JSONResult.ResponseError("群组不存在");
             if (GroupHierarchy.IsBuiltIn(group)) return JSONResult.ResponseError("内置群组不能删除");

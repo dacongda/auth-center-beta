@@ -27,11 +27,14 @@ export function toGroupTreeOptions(groups: Group[], virtualRoot = false, byRoot?
     const id = group.id ?? 0;
     const children = group.children?.length ? toGroupTreeOptions(group.children) : [];
     for (const virtual of byRoot?.get(id) ?? []) {
-      children.push({ id: virtual.id, name: virtual.name, isVirtual: true });
+      children.push({ id: virtual.id, name: virtual.name, parentId: id, isVirtual: true });
     }
-    return { id, name: group.name, parentChain: group.parentChain, children: children.length ? children : undefined };
+    return {
+      id, name: group.name, parentId: group.parentId, parentChain: group.parentChain,
+      children: children.length ? children : undefined,
+    };
   });
-  return virtualRoot ? [{ children: options, id: 0, name: 'root' }] : options;
+  return virtualRoot ? [{ children: options, id: 0, name: 'root', parentId: 0 }] : options;
 }
 
 /** 递归拍平群组树（父在前、子在后），用于下拉选项 */

@@ -162,7 +162,8 @@ public sealed class OrganizationDatabaseTests
         Assert.Equal(new[] { "personal", "common", "A", "dept", "team", "leaf", "user" },
             await AccountSecurity.EffectiveRolesAsync(db, member));
 
-        var groups = new GroupController(db);
+        var groups = new GroupController(db)
+            { ControllerContext = ConsoleFor(await db.User.AsNoTracking().Include(u => u.Group).SingleAsync(u => u.Id == "admin")) };
         Assert.Equal(0, groups.Put(Group(21, "engineering", 12)).code);
         Assert.Empty(await db.UserSessions.Where(s => s.UserId == "member").ToListAsync());
         Assert.NotEqual(member.SecurityStamp, (await db.User.AsNoTracking().SingleAsync(u => u.Id == "member")).SecurityStamp);
@@ -224,6 +225,47 @@ public sealed class OrganizationDatabaseTests
     });
 
     [PostgresFact]
+    public Task Organization_administrators_manage_only_subgroups_inside_their_organization() => InSchema(async db =>
+    {
+        db.Database.Migrate();
+        db.Group.AddRange(Group(11, "A"), Group(12, "B"), Group(21, "dept", 11), Group(22, "dept-b", 12));
+        db.User.AddRange(Account("manager", 11, true), Account("child", 21, true), Account("other-manager", 12, true));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var manager = await db.User.AsNoTracking().Include(u => u.Group).SingleAsync(u => u.Id == "manager");
+        var groups = new GroupController(db) { ControllerContext = ConsoleFor(manager) };
+
+        Assert.Equal(0, groups.Get(11).code);
+        Assert.Equal(0, groups.Get(21).code);
+        Assert.NotEqual(0, groups.Get(12).code);
+        Assert.NotEqual(0, groups.Get(22).code);
+        Assert.NotEqual(0, groups.Put(Group(11, "A", 0)).code);
+        Assert.NotEqual(0, groups.Delete(11).code);
+
+        Assert.Equal(0, groups.Post(new Group { Name = "team", DisplayName = "team", ParentId = 11 }).code);
+        var team = await db.Group.AsNoTracking().SingleAsync(g => g.Name == "team");
+        Assert.Equal(11, team.TopId);
+        Assert.Equal("A/team", team.ParentChain);
+        Assert.Equal(0, groups.Post(new Group { Name = "leaf", DisplayName = "leaf", ParentId = team.Id }).code);
+        Assert.NotEqual(0, groups.Post(new Group { Name = "rogue", DisplayName = "rogue", ParentId = 0 }).code);
+        Assert.NotEqual(0, groups.Post(new Group { Name = "rogue-b", DisplayName = "rogue-b", ParentId = 12 }).code);
+
+        Assert.Equal(0, groups.Put(Group(21, "engineering", team.Id)).code);
+        Assert.NotEqual(0, groups.Put(Group(21, "engineering", 12)).code);
+        Assert.NotEqual(0, groups.Put(Group(21, "engineering", 0)).code);
+        Assert.NotEqual(0, groups.Put(Group(22, "dept-b", 11)).code);
+        Assert.NotEqual(0, groups.Delete(22).code);
+        var leaf = await db.Group.AsNoTracking().SingleAsync(g => g.Name == "leaf");
+        Assert.Equal(0, groups.Delete(leaf.Id).code);
+        Assert.NotEqual(0, groups.Delete(12).code);
+
+        var platform = await db.User.AsNoTracking().Include(u => u.Group).SingleAsync(u => u.Id == "admin");
+        var allGroups = new GroupController(db) { ControllerContext = ConsoleFor(platform) };
+        Assert.Equal(0, allGroups.Put(Group(11, "A", 0)).code);
+        Assert.Equal(0, allGroups.Delete(22).code);
+    });
+
+    [PostgresFact]
     public Task Login_handler_derives_current_authority_and_rejects_old_session_after_move() => InSchema(async db =>
     {
         db.Database.Migrate();
@@ -257,7 +299,8 @@ public sealed class OrganizationDatabaseTests
         Assert.False(manager.IsInRole(ManagementScope.PlatformRole));
         Assert.True((await Authenticate("admin")).Principal!.IsInRole(ManagementScope.PlatformRole));
         Assert.True((await Authenticate("child")).Principal!.IsInRole("user"));
-        Assert.Equal(0, new GroupController(db).Put(Group(11, "A", 12)).code);
+        var platform = await db.User.AsNoTracking().Include(u => u.Group).SingleAsync(u => u.Id == "admin");
+        Assert.Equal(0, new GroupController(db) { ControllerContext = ConsoleFor(platform) }.Put(Group(11, "A", 12)).code);
         Assert.False((await Authenticate("manager")).Succeeded);
         Assert.False((await Authenticate("child")).Succeeded);
         Assert.True((await Authenticate("admin")).Succeeded);

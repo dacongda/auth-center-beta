@@ -170,12 +170,18 @@ public sealed class GroupHierarchyTests
     }
 
     [Fact]
-    public void Group_administration_requires_the_platform_policy()
+    public void Platform_group_operations_require_the_platform_policy_and_scoped_edits_require_admin()
     {
         foreach (var name in new[] { "GetGroups", "RefreshChain", "Get", "Post", "Put", "Delete" })
         {
-            var policy = typeof(GroupController).GetMethod(name)!.GetCustomAttribute<AuthorizeAttribute>();
-            Assert.Equal(ManagementScope.PlatformPolicy, policy?.Policy);
+            var attribute = typeof(GroupController).GetMethod(name)!.GetCustomAttribute<AuthorizeAttribute>();
+            if (name is "GetGroups" or "RefreshChain")
+                Assert.Equal(ManagementScope.PlatformPolicy, attribute?.Policy);
+            else
+            {
+                Assert.Equal("admin", attribute?.Roles);
+                Assert.Null(attribute?.Policy);
+            }
         }
     }
 

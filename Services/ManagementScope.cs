@@ -40,6 +40,16 @@ public sealed class ManagementScope
         return db.PhysicalGroups.Where(g => ids.Contains(g.Id));
     }
 
+    // Organization administrators may maintain physical subgroups inside their own organization,
+    // but the top-level organization itself (rename, move, delete, settings) stays platform-managed.
+    public IQueryable<Group> ManageablePhysicalGroups(AuthCenterDbContext db)
+    {
+        if (IsPlatform) return db.PhysicalGroups;
+        if (!IsAdmin) return db.PhysicalGroups.Where(_ => false);
+        var ids = ManagedIds(db);
+        return db.PhysicalGroups.Where(g => g.ParentId != 0 && ids.Contains(g.Id));
+    }
+
     public IQueryable<User> Users(AuthCenterDbContext db)
     {
         if (IsPlatform) return db.User;

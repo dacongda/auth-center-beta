@@ -130,18 +130,35 @@ test('Organization admins see users, applications and audit logs but not platfor
   assert.doesNotMatch(await tree.innerText(), /root/);
   assert.equal(await button('添加群组').count(), 0);
   await tree.getByText('team', { exact: true }).click({ button: 'right' });
-  assert.equal(await page.getByText('添加子群组', { exact: true }).count(), 0);
+  assert.equal(await page.getByText('添加子群组', { exact: true }).count(), 1);
+  await page.keyboard.press('Escape');
   await button('导入用户').click();
   await page.locator('.user-import .n-select').getByText('team', { exact: true }).waitFor();
   for (const path of [
-    '/management/add-group', '/management/edit-group/7',
     '/auth-safe/cert', '/auth-safe/add-cert', '/auth-safe/edit-cert/1',
     '/auth-safe/provider', '/auth-safe/add-provider', '/auth-safe/edit-provider/4',
   ]) {
     await go(path);
     assert.equal(new URL(page.url()).pathname, '/403', path);
   }
+  await go('/management/add-group?parentId=7');
+  assert.equal(new URL(page.url()).pathname, '/management/add-group');
   assert.ok(!calls.some(c => /^(cert|provider)\/|^group$|getusersessionlist/.test(c.key)));
+});
+
+test('Organization admins manage physical subgroups inside their own organization', async t => {
+  const { api, login, page } = await fixture(t);
+  organization(api);
+  await login('/management/group');
+  const rows = page.locator('tbody tr');
+  await rows.first().waitFor();
+  assert.match(await rows.nth(0).innerText(), /team/);
+  assert.equal(await rows.nth(0).getByRole('button', { name: '编辑', exact: true }).count(), 0);
+  assert.equal(await rows.nth(0).getByRole('button', { name: '增加下属', exact: true }).count(), 1);
+  assert.equal(await rows.nth(1).getByRole('button', { name: '编辑', exact: true }).count(), 1);
+  assert.equal(await rows.nth(1).getByRole('button', { name: '增加下属', exact: true }).count(), 1);
+  await rows.nth(1).getByRole('button', { name: '增加下属', exact: true }).click();
+  await page.waitForURL(origin + '/management/add-group?parentId=8');
 });
 
 test('Organization admins manage virtual groups across subgroups without changing users or roles', async t => {

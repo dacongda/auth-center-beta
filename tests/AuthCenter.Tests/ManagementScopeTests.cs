@@ -83,4 +83,21 @@ public sealed class ManagementScopeTests
         Assert.Contains("group_ids", sql);
         Assert.Contains("WHERE FALSE", ManagementScope.Current(null).Users(db).ToQueryString());
     }
+
+    [Fact]
+    public void Organization_subgroup_scope_is_recursive_and_excludes_the_organization_root()
+    {
+        using var db = new AuthCenterDbContext(new DbContextOptionsBuilder<AuthCenterDbContext>()
+            .UseNpgsql("Host=offline.invalid;Database=fixture").UseSnakeCaseNamingConvention().Options);
+        var organization = ManagementScope.For(new User
+            { IsAdmin = true, GroupId = 2, Group = new Group { Id = 2, Name = "A" } });
+        var sql = organization.ManageablePhysicalGroups(db).ToQueryString();
+        Assert.Contains("WITH RECURSIVE managed", sql);
+        Assert.Contains("parent_id", sql);
+        var platform = ManagementScope.For(new User
+            { IsAdmin = true, GroupId = 1, Group = new Group { Id = 1, Name = "built-in" } });
+        Assert.DoesNotContain("WITH RECURSIVE", platform.ManageablePhysicalGroups(db).ToQueryString());
+        var member = ManagementScope.For(new User { GroupId = 2, Group = new Group { Id = 2, Name = "A" } });
+        Assert.Contains("WHERE FALSE", member.ManageablePhysicalGroups(db).ToQueryString());
+    }
 }

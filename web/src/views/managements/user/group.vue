@@ -75,7 +75,9 @@ const columns = computed(() =>
     { page, pageSize },
     {
       t,
-      canEditPhysical: userStore.isPlatformAdmin,
+      canEditPhysical: (row) => userStore.isPlatformAdmin
+        || (userStore.isAdmin && Number(row.parentId) !== 0),
+      canAddChild: () => userStore.isAdmin,
       onAddChild: (row) => goAddGroup(router, row.id ?? 0),
       onDelete: (row) => void handleDelete(row),
       onEdit: (row) => row.isVirtual ? editor.value?.open(row.id) : goEditGroup(router, row),

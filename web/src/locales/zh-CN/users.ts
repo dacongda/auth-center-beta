@@ -43,6 +43,7 @@ export default {
     validation: {
       displayNameRequired: '请输入显示名',
       nameRequired: '请输入群组名',
+      parentRequired: '请选择本组织内的上级群组',
       parentSelf: '不可选择当前群组',
     },
   },

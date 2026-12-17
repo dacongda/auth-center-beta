@@ -199,7 +199,7 @@ public class VirtualGroupTests
         Assert.Equal(new[] { id, review }, await Memberships("alice"));
         Assert.Equal(0, (await groups.Delete(review)).code);
         Assert.Equal(new[] { id }, await Memberships("alice"));
-        var physical = new GroupController(db);
+        var physical = new GroupController(db) { ControllerContext = ConsoleFor(users["admin"]) };
         Assert.NotEqual(0, physical.Put(new Group { Id = 10, Name = "org-a", ParentId = 20 }).code);
         Assert.Equal(0, physical.Put(new Group { Id = 12, Name = "sales", ParentId = 20 }).code);
         Assert.Empty(await Memberships("bob"));

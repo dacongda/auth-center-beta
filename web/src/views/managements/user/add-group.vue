@@ -35,6 +35,7 @@ import {
 import AppPage from '@/components/AppPage.vue';
 import { useZodForm } from '@/composables/use-zod-form';
 import { t } from '@/locales';
+import { useUserStore } from '@/stores/user';
 import { businessRoles, isBusinessRole } from '@/utils/group';
 import {
   DEFAULT_PASSWORD_MIN_LENGTH,
@@ -56,10 +57,12 @@ defineOptions({ name: 'EditGroup' });
 const route = useRoute();
 const router = useRouter();
 const message = useMessage();
+const userStore = useUserStore();
 const narrowForm = useMediaQuery('(max-width: 640px)');
 
 const groupId = computed(() => (route.params.id ? Number(route.params.id) : null));
 const editing = computed(() => Boolean(groupId.value));
+const orgAdmin = computed(() => userStore.isAdmin && !userStore.isPlatformAdmin);
 
 /** 新增时从 query 读取上级群组（替代旧版 router.push({ state })） */
 function queryParentId(): number {
@@ -85,6 +88,10 @@ const schema = () =>
       .refine(
         (value) => value === null || value !== groupId.value,
         t('groups.validation.parentSelf'),
+      )
+      .refine(
+        (value) => !orgAdmin.value || (value !== null && value > 0),
+        t('groups.validation.parentRequired'),
       ),
     passwordMinLength: z.number().nullable(),
     passwordRequiredCharacters: z.array(z.enum(PASSWORD_CHARACTER_CLASSES)),
@@ -100,6 +107,7 @@ const schema = () =>
 type GroupFormValues = z.infer<ReturnType<typeof schema>>;
 
 function createEmptyValues(): GroupFormValues {
+  const parentId = queryParentId() || (orgAdmin.value ? userStore.managementGroupId ?? 0 : 0);
   return {
     allowBulkSshKeys: false,
     defaultApplicationId: null,
@@ -107,7 +115,7 @@ function createEmptyValues(): GroupFormValues {
     disableSignup: false,
     displayName: '',
     name: '',
-    parentId: queryParentId(),
+    parentId,
     passwordMinLength: DEFAULT_PASSWORD_MIN_LENGTH,
     passwordRequiredCharacters: requiredPasswordCharacters(),
     requireInitialPasswordChange: true,
@@ -143,8 +151,8 @@ const saving = ref(false);
 
 async function loadGroupTree(): Promise<void> {
   try {
-    const groups = await getGroupTreeApi();
-    groupTree.value = toGroupTreeOptions(groups ?? [], true);
+    const groups = await getGroupTreeApi(userStore.isPlatformAdmin ? null : userStore.managementGroupId);
+    groupTree.value = toGroupTreeOptions(groups ?? [], userStore.isPlatformAdmin);
   } catch {
     // 请求失败时保留虚拟 root；错误提示由请求层弹出。
     groupTree.value = [{ id: 0, name: 'root' }];
@@ -264,7 +272,7 @@ watch(groupId, () => {
             />
           </NFormItem>
 
-          <NFormItem v-if="!form.model.parentId" :label="t('groups.form.defaultApplication')">
+          <NFormItem v-if="userStore.isPlatformAdmin && !form.model.parentId" :label="t('groups.form.defaultApplication')">
             <NSelect
               v-model:value="form.model.defaultApplicationId"
               :options="applicationOptions"
@@ -274,11 +282,11 @@ watch(groupId, () => {
             />
           </NFormItem>
 
-          <NFormItem v-if="!form.model.parentId" :label="t('groups.form.disableSignup')">
+          <NFormItem v-if="userStore.isPlatformAdmin && !form.model.parentId" :label="t('groups.form.disableSignup')">
             <NSwitch v-model:value="form.model.disableSignup" />
           </NFormItem>
 
-          <template v-if="!form.model.parentId">
+          <template v-if="userStore.isPlatformAdmin && !form.model.parentId">
             <NFormItem :label="t('groups.form.requireInitialPasswordChange')" :feedback="t('groups.form.requireInitialPasswordChangeHint')">
               <NSwitch v-model:value="form.model.requireInitialPasswordChange" :aria-label="t('groups.form.requireInitialPasswordChange')" />
             </NFormItem>
@@ -340,7 +348,7 @@ watch(groupId, () => {
           >
             <NTreeSelect
               v-model:value="form.model.parentId"
-              :default-expanded-keys="[0]"
+              :default-expanded-keys="[userStore.managementGroupId ?? 0]"
               :options="groupTree"
               children-field="children"
               clearable

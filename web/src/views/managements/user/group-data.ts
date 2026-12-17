@@ -19,7 +19,8 @@ export interface GroupColumnContext {
 
 export interface GroupColumnHandlers {
   t: Translate;
-  canEditPhysical: boolean;
+  canEditPhysical: (row: GroupRow) => boolean;
+  canAddChild: (row: GroupRow) => boolean;
   onAddChild: (row: Group) => void;
   onDelete: (row: GroupRow) => void;
   onEdit: (row: GroupRow) => void;
@@ -77,10 +78,12 @@ export function getGroupColumns(
       titleAlign: 'center',
       width: 300,
       render: (row) => {
-        if (!row.isVirtual && !handlers.canEditPhysical) return '—';
+        const editable = row.isVirtual || handlers.canEditPhysical(row);
+        const canAddChild = !row.isVirtual && handlers.canAddChild(row);
+        if (!editable && !canAddChild) return '—';
         const { hasChildren } = row;
-        return h(NSpace, { justify: 'center' }, () => [
-          h(
+        const actions = [
+          editable && h(
             NButton,
             {
               onClick: () => handlers.onEdit(row),
@@ -89,7 +92,7 @@ export function getGroupColumns(
             },
             () => t('common.edit'),
           ),
-          !row.isVirtual && h(
+          canAddChild && h(
             NButton,
             {
               onClick: () => handlers.onAddChild(row),
@@ -98,7 +101,7 @@ export function getGroupColumns(
             },
             () => t('groups.list.addChild'),
           ),
-          h(
+          editable && h(
             NPopconfirm,
             { onPositiveClick: () => handlers.onDelete(row) },
             {
@@ -119,7 +122,8 @@ export function getGroupColumns(
                 ),
             },
           ),
-        ]);
+        ].filter(Boolean);
+        return h(NSpace, { justify: 'center' }, () => actions);
       },
     },
   ];
