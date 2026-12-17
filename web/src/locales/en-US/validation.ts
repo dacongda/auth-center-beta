@@ -15,7 +15,7 @@ export default {
     invalidUrl: 'Please enter a valid URL',
     max: 'Must be no greater than {max}',
     min: 'Must be no less than {min}',
-    passwordMaxBytes: 'Password must not exceed 72 UTF-8 bytes',
+    passwordMaxBytes: 'Password is too long. Try a shorter one.',
     passwordStrength: 'Password strength: {score}/5',
     required: 'This field is required',
     tooLong: 'Must be at most {max} characters',

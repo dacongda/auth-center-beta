@@ -52,13 +52,32 @@ public sealed class AccountSecurityTests
     public void Only_admin_can_reset_password_and_invalidate_sessions()
     {
         var user = Account();
-        var request = new UpdateUserRequest { Id = user.Id, Name = user.Name, NewPassword = "new-test-password" };
+        var request = new UpdateUserRequest { Id = user.Id, Name = user.Name, NewPassword = "New-test-password-42" };
         Assert.Throws<UnauthorizedAccessException>(() => AccountSecurity.ApplyUpdate(user, request, Caller(user.Id, "user")));
         Assert.Equal("unchanged-test-hash", user.Password);
+        Assert.False(user.PasswordIsInitial);
         Assert.True(AccountSecurity.ApplyUpdate(user, request, Caller("operator", "admin")));
         Assert.True(user.VerifyPassword(request.NewPassword));
+        Assert.True(user.PasswordIsInitial);
         Assert.False(AccountSecurity.IsCurrent(user, "old-generation"));
         Assert.True(user.EnableTotpMfa);
+    }
+
+    [Fact]
+    public void Account_creation_and_resets_apply_the_supplied_minimum_length()
+    {
+        const string password = "Strong-Pass-42";
+        var request = new CreateUserRequest { Id = "alice", Name = "Alice", Password = password };
+        Assert.Throws<ValidationException>(() => AccountSecurity.Create(request, 20));
+        var user = AccountSecurity.Create(request, 12);
+        Assert.True(user.PasswordIsInitial);
+
+        var target = Account();
+        var reset = new UpdateUserRequest { Id = target.Id, Name = target.Name, NewPassword = password };
+        Assert.Throws<ValidationException>(() => AccountSecurity.ApplyUpdate(target, reset, Caller("operator", "admin"), 20));
+        Assert.Equal("unchanged-test-hash", target.Password);
+        Assert.Equal("old-generation", target.SecurityStamp);
+        Assert.False(target.PasswordIsInitial);
     }
 
     [Fact]
@@ -165,7 +184,7 @@ public sealed class AccountSecurityTests
     [InlineData(true)]
     public void Security_and_presence_fields_are_not_bindable_from_account_update_payload(bool newtonsoft)
     {
-        const string json = "{\"Id\":\"alice\",\"Name\":\"Alice\",\"Password\":\"new-password\",\"TotpSecret\":\"new-secret\",\"RecoveryCode\":\"new-code\",\"SecurityStamp\":\"new-generation\",\"EmailProvided\":true,\"GroupIdProvided\":true}";
+        const string json = "{\"Id\":\"alice\",\"Name\":\"Alice\",\"Password\":\"new-password\",\"PasswordIsInitial\":true,\"TotpSecret\":\"new-secret\",\"RecoveryCode\":\"new-code\",\"SecurityStamp\":\"new-generation\",\"EmailProvided\":true,\"GroupIdProvided\":true}";
         var request = newtonsoft
             ? Newtonsoft.Json.JsonConvert.DeserializeObject<UpdateUserRequest>(json)!
             : JsonSerializer.Deserialize<UpdateUserRequest>(json)!;
@@ -173,6 +192,7 @@ public sealed class AccountSecurityTests
         Assert.False(request.EmailProvided || request.GroupIdProvided);
         Assert.False(AccountSecurity.ApplyUpdate(user, request, Caller("operator", "admin")));
         Assert.Equal("unchanged-test-hash", user.Password);
+        Assert.False(user.PasswordIsInitial);
         Assert.Equal("test-factor-secret", user.TotpSecret);
         Assert.Equal("test-recovery-hash", user.RecoveryCode);
         Assert.Equal("old-generation", user.SecurityStamp);
@@ -233,6 +253,7 @@ public sealed class AccountSecurityTests
             using var document = JsonDocument.Parse(json);
             var propertyNames = document.RootElement.EnumerateObject().Select(property => property.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             Assert.DoesNotContain("Password", propertyNames);
+            Assert.DoesNotContain("PasswordIsInitial", propertyNames);
             Assert.DoesNotContain("TotpSecret", propertyNames);
             Assert.DoesNotContain("RecoveryCode", propertyNames);
             Assert.DoesNotContain("SecurityStamp", propertyNames);
@@ -250,11 +271,12 @@ public sealed class AccountSecurityTests
     {
         var row = AccountImportRow.Parse(new Dictionary<string, string?>
         {
-            ["Id"] = "new-account", ["Name"] = "New account", ["Password"] = "test-only-password",
+            ["Id"] = "new-account", ["Name"] = "New account", ["Password"] = "Test-only-password-42",
         });
         var user = row.Create(null);
-        Assert.NotEqual("test-only-password", user.Password);
-        Assert.True(BCrypt.Net.BCrypt.Verify("test-only-password", user.Password));
+        Assert.NotEqual("Test-only-password-42", user.Password);
+        Assert.True(BCrypt.Net.BCrypt.Verify("Test-only-password-42", user.Password));
+        Assert.True(user.PasswordIsInitial);
         Assert.NotEmpty(user.SecurityStamp);
         Assert.False(user.EmailVerified || user.PhoneVerified || user.EnableEmailMfa || user.EnablePhoneMfa || user.EnableTotpMfa);
     }
@@ -269,10 +291,12 @@ public sealed class AccountSecurityTests
         var user = Account();
         user.IsAdmin = true;
         user.IsForbidden = true;
+        user.PasswordIsInitial = true;
         Assert.False(row.ApplyTo(user, null, Caller("operator", "admin")));
         Assert.Equal("Imported rename", user.Name);
         Assert.Equal("old-generation", user.SecurityStamp);
         Assert.Equal("unchanged-test-hash", user.Password);
+        Assert.True(user.PasswordIsInitial);
         Assert.Equal(new[] { "reports" }, user.Roles);
         Assert.Equal(42, user.GroupId);
         Assert.True(user.IsAdmin && user.IsForbidden && user.EmailVerified && user.PhoneVerified);
@@ -284,15 +308,32 @@ public sealed class AccountSecurityTests
     [Fact]
     public void Import_password_update_hashes_and_revokes_generation_without_resetting_other_security_fields()
     {
-        var row = AccountImportRow.Parse(new Dictionary<string, string?> { ["Id"] = "alice", ["Password"] = "replacement-test-password" });
+        var row = AccountImportRow.Parse(new Dictionary<string, string?> { ["Id"] = "alice", ["Password"] = "Replacement-test-password-42" });
         var user = Account();
         Assert.True(row.ApplyTo(user, null, Caller("operator", "admin")));
-        Assert.True(BCrypt.Net.BCrypt.Verify("replacement-test-password", user.Password));
+        Assert.True(BCrypt.Net.BCrypt.Verify("Replacement-test-password-42", user.Password));
+        Assert.True(user.PasswordIsInitial);
         Assert.NotEqual("old-generation", user.SecurityStamp);
         Assert.Equal("Alice", user.Name);
         Assert.Equal(42, user.GroupId);
         Assert.True(user.EnableEmailMfa && user.EnablePhoneMfa && user.EnableTotpMfa);
         Assert.Equal("test-recovery-hash", user.RecoveryCode);
+    }
+
+    [Fact]
+    public void Import_rejects_passwords_below_the_target_groups_minimum_before_mutating_the_account()
+    {
+        var row = AccountImportRow.Parse(new Dictionary<string, string?>
+        {
+            ["Id"] = "alice", ["Name"] = "Imported rename", ["Password"] = "Strong-Pass-42",
+        });
+        var user = Account();
+        Assert.Throws<ValidationException>(() => row.Create(42, minimumLength: 20));
+        Assert.Throws<ValidationException>(() => row.ApplyTo(user, 42, Caller("operator", "admin"), minimumLength: 20));
+        Assert.Equal("Alice", user.Name);
+        Assert.Equal("unchanged-test-hash", user.Password);
+        Assert.Equal("old-generation", user.SecurityStamp);
+        Assert.False(user.PasswordIsInitial);
     }
 
     [Theory]
@@ -327,6 +368,7 @@ public sealed class AccountSecurityTests
     [Theory]
     [InlineData("SecurityStamp")]
     [InlineData("PasswordHash")]
+    [InlineData("PasswordIsInitial")]
     [InlineData("TotpSecret")]
     [InlineData("RecoveryCode")]
     [InlineData("EnableTotpMfa")]
@@ -379,7 +421,7 @@ public sealed class AccountSecurityTests
     [Fact]
     public void Blank_optional_contacts_remain_compatible_with_existing_forms()
     {
-        var request = new CreateUserRequest { Id = "alice", Name = "Alice", Password = "test-password", Email = "", Phone = " " };
+        var request = new CreateUserRequest { Id = "alice", Name = "Alice", Password = "Test-password-42", Email = "", Phone = " " };
         Assert.Null(request.Email);
         Assert.Null(request.Phone);
         Assert.True(Validator.TryValidateObject(request, new ValidationContext(request), [], validateAllProperties: true));

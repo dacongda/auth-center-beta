@@ -78,7 +78,8 @@ async function handleCallback() {
       throw new Error(t('auth.callbackPage.applicationUnavailable'));
     }
 
-    const result = await authStore.authLogin(param, search);
+    const protocolRouteClientId = typeof state.protocolRouteClientId === 'string' ? state.protocolRouteClientId : undefined;
+    const result = await authStore.authLogin(param, search, { defaultLoginRoute: state.defaultLoginRoute === true, protocolRouteClientId });
     if (result?.requireMfa) {
       await router.push({ name: 'MfaVerify' });
     }

@@ -7,7 +7,7 @@ import { NButton, NResult, NSpin } from 'naive-ui';
 import { logoutApi } from '@/api';
 import { t } from '@/locales';
 import { resetAllStores, useAccessStore } from '@/stores';
-import { resolveLoginRedirect } from '@/stores/auth';
+import { resolveLoginLocation, resolveLoginRedirect } from '@/stores/auth';
 
 defineOptions({ name: 'Logout' });
 
@@ -17,21 +17,16 @@ defineOptions({ name: 'Logout' });
 const route = useRoute();
 const router = useRouter();
 const accessStore = useAccessStore();
+// 注销请求可能触发 401 并清空登录态；失败页的「返回登录」也要保留同一个入口。
+const login = resolveLoginLocation(route.query.groupName);
 
 const loading = ref(true);
 const failed = ref(false);
 const failMessage = ref('');
 
-function resolveLoginLocation() {
-  const groupName = typeof route.query.groupName === 'string' ? route.query.groupName.trim() : '';
-  const query = route.query.redirect ? { redirect: resolveLoginRedirect(route.query.redirect) } : {};
-  return groupName && groupName !== '.' && groupName !== '..'
-    ? { name: 'LoginGroup', params: { groupName }, query }
-    : { name: 'Login', query };
-}
-
 function goLogin() {
-  void router.replace(resolveLoginLocation());
+  const query = route.query.redirect ? { redirect: resolveLoginRedirect(route.query.redirect) } : {};
+  void router.replace({ ...login, query });
 }
 
 async function handleLogout() {

@@ -63,6 +63,12 @@ export const authRoutes: RouteRecordRaw[] = [
         path: '/auth/mfaVerify',
       },
       {
+        component: () => import('@/views/_core/authentication/change-initial-password.vue'),
+        meta: { ignoreAccess: true, title: 'auth.initialPasswordChange.title' },
+        name: 'ChangeInitialPassword',
+        path: '/auth/change-initial-password',
+      },
+      {
         component: () => import('@/views/_core/authentication/auth-confirm.vue'),
         meta: { ignoreAccess: true, title: 'page.authConfirm' },
         name: 'AuthConfirm',

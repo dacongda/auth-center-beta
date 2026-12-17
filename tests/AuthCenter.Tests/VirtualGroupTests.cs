@@ -44,6 +44,7 @@ public class VirtualGroupTests
     {
         const string previous = "20261215000000_ApplicationGroupRoleRules";
         const string current = "20261216000000_VirtualGroups";
+        const string latest = "20261217000200_GroupPasswordCharacterRules";
         var users = await Seed(db);
         var controller = new VirtualGroupController(db) { ControllerContext = ConsoleFor(users["admin"]) };
         // A virtual and physical group can share a name. Only the physical group survives rollback.
@@ -53,6 +54,8 @@ public class VirtualGroupTests
         // Run the generated scripts without the current-model seeder against the older schema.
         var migrator = db.GetService<IMigrator>();
         await using var command = db.Database.GetDbConnection().CreateCommand();
+        command.CommandText = migrator.GenerateScript(latest, current);
+        await command.ExecuteNonQueryAsync();
         command.CommandText = migrator.GenerateScript(current, previous);
         await command.ExecuteNonQueryAsync();
         Assert.Equal(previous, (await db.Database.GetAppliedMigrationsAsync()).Last());
@@ -61,6 +64,8 @@ public class VirtualGroupTests
         Assert.DoesNotContain("virtual_group_members", command.CommandText);
         await command.ExecuteNonQueryAsync();
         Assert.Equal(current, (await db.Database.GetAppliedMigrationsAsync()).Last());
+        command.CommandText = migrator.GenerateScript(current, latest);
+        await command.ExecuteNonQueryAsync();
         Assert.Equal(11, (await db.Group.SingleAsync(g => g.Name == "ops")).Id);
         var alice = await db.User.SingleAsync(u => u.Id == "alice");
         Assert.Equal(11, alice.GroupId);

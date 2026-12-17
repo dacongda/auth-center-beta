@@ -1,3 +1,5 @@
+import type { PasswordPolicySettings } from '@/types/models';
+
 import { http } from './client';
 
 /** 登录/注册通用入参 */
@@ -18,13 +20,15 @@ export interface LoginParams {
   [key: string]: unknown;
 }
 
-/** 登录返回：普通登录返回 accessToken，MFA 场景返回 requireMfa */
-export interface LoginResult {
+/** 登录返回：登录凭证、MFA 挑战，或通过认证后的首次改密挑战。 */
+export interface LoginResult extends PasswordPolicySettings {
   accessToken?: string;
   requireMfa?: boolean;
   preferredMfa?: string;
   avaliableMfa?: string[];
   mfaVerifyId?: string;
+  requirePasswordChange?: boolean;
+  passwordChangeId?: string;
   /** OAuth2 授权码 */
   code?: string;
   /** OIDC id_token */
@@ -53,6 +57,11 @@ function post<T>(url: string, data?: unknown, config?: { params?: unknown }) {
 /** 登录 */
 export function loginApi(data: LoginParams, params: Record<string, unknown> = {}) {
   return post<LoginResult>('/auth/login', data, { params });
+}
+
+/** 完成首次改密，不创建登录会话。 */
+export function changeInitialPasswordApi(data: { passwordChangeId: string; newPassword: string }) {
+  return post<void>('/auth/changeInitialPassword', data);
 }
 
 /** 注册 */

@@ -517,6 +517,94 @@ test('Passkey device selection restores the original page, including query and h
   assert.equal(calls.findLast(c => c.key === 'group/getgroupwithapplication').url.searchParams.get('groupName'), 'department');
 });
 
+test('Menu sign-out after a reload returns a subgroup member to the original organization', async t => {
+  const { api, calls, go, page, usePasskey } = await fixture(t);
+  api['auth/logout'] = {};
+  Object.assign(api['user/info'], { roles: ['user'], groupId: 2 });
+  api['user/myinfo'].groupId = 2;
+  await go('/auth/login/ai-school?redirect=%2Fworkspace');
+  await usePasskey();
+  await page.waitForURL(origin + '/workspace');
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.locator('.app-user').click();
+  await page.getByText('退出登录', { exact: true }).click();
+  await page.locator('.login__tabs').waitFor();
+  assert.equal(page.url(), origin + '/auth/login/ai-school');
+  assert.equal(calls.findLast(c => c.key === 'group/getgroupwithapplication').url.searchParams.get('groupName'), 'ai-school');
+  assert.deepEqual(calls.filter(c => c.key === 'auth/logout').map(c => c.method), ['POST']);
+  // A later anonymous logout must not reuse the previous session's organization.
+  await go('/auth/logout');
+  assert.equal(page.url(), origin + '/auth/login');
+  assert.equal(calls.filter(c => c.key === 'auth/logout').length, 1);
+});
+
+test('Failed sign-out keeps the signed-in organization, not the last login page visited', async t => {
+  const { api, button, go, page, usePasskey } = await fixture(t);
+  api['auth/logout'] = null;
+  const loginPath = '/auth/login/' + encodeURIComponent('研发 团队');
+  await go(loginPath);
+  await usePasskey();
+  await page.waitForURL(origin + '/workspace');
+  await go('/auth/login/other');
+  await go('/auth/logout');
+  await page.getByText('退出登录失败', { exact: true }).waitFor();
+  await button('返回登录').click();
+  await page.locator('.login__tabs').waitFor();
+  assert.equal(page.url(), origin + loginPath);
+});
+
+test('Local sign-out after a security change returns to the organization without logging out twice', async t => {
+  const { api, button, calls, go, page, usePasskey } = await fixture(t);
+  api.user = { ...api['user/myinfo'], requireReLogin: true };
+  await go('/auth/login/ai-school?redirect=' + encodeURIComponent('/management/edit-user/sample'));
+  await usePasskey();
+  await page.waitForURL(origin + '/management/edit-user/sample', { waitUntil: 'networkidle' });
+  await button('提交').click();
+  await page.locator('.login__tabs').waitFor();
+  assert.equal(page.url(), origin + '/auth/login/ai-school');
+  assert.ok(!calls.some(c => c.key === 'auth/logout'));
+});
+
+test('Sign-out respects the default entry and an explicit organization without accepting external redirects', async t => {
+  const { api, go, login, page } = await fixture(t);
+  api['auth/logout'] = {};
+  await login('/workspace');
+  await go('/auth/logout');
+  assert.equal(page.url(), origin + '/auth/login');
+  await go('/auth/logout?groupName=ai-school&redirect=' + encodeURIComponent('https://elsewhere.invalid'));
+  assert.equal(new URL(page.url()).pathname, '/auth/login/ai-school');
+  assert.equal(new URL(page.url()).searchParams.get('redirect'), '/workspace');
+  await go('/auth/logout?groupName=..');
+  assert.equal(page.url(), origin + '/auth/login');
+});
+
+test('An expired session on reload keeps the organization and original protected destination', async t => {
+  const { go, page, usePasskey } = await fixture(t);
+  const destination = '/management/user?tab=directory#list';
+  await go('/auth/login/ai-school?redirect=' + encodeURIComponent(destination));
+  await usePasskey();
+  await page.waitForURL(origin + destination, { waitUntil: 'networkidle' });
+  await page.route(/\/api\/user\/info$/i, route => route.fulfill({ status: 401, json: {} }));
+  await page.reload({ waitUntil: 'networkidle' });
+  const current = new URL(page.url());
+  assert.equal(current.pathname, '/auth/login/ai-school');
+  assert.equal(decodeURIComponent(current.searchParams.get('redirect')), destination);
+});
+
+test('A 401 while using the console returns to the current organization', async t => {
+  const { button, go, page, usePasskey } = await fixture(t);
+  await go('/auth/login/ai-school?redirect=%2Fmanagement%2Fuser');
+  await usePasskey();
+  // Let the first query render; only the manual refresh should report an expired session.
+  await page.locator('.app-table tbody').getByText('Sample', { exact: true }).waitFor();
+  await page.route(/\/api\/user\/list\?/i, route => route.fulfill({ status: 401, json: {} }));
+  await button('刷新当前页').click();
+  await page.locator('.login__tabs').waitFor();
+  const current = new URL(page.url());
+  assert.equal(current.pathname, '/auth/login/ai-school');
+  assert.equal(decodeURIComponent(current.searchParams.get('redirect')), '/management/user');
+});
+
 test('OIDC discovery uses the only permitted organization instead of requesting built-in', async t => {
   const { app, api, go, page, calls, usePasskey } = await fixture(t);
   const org = { name: 'manage', displayName: 'Management' };
@@ -563,6 +651,26 @@ test('Multi-organization sign-in requires a choice, resets secrets, and keeps OI
   await page.waitForURL(url => url.pathname === '/auth/login/team-a');
   await selector.getByText('Team A (team-a)', { exact: true }).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('state'), 'sample');
+});
+
+test('OIDC sign-out uses the organization selected before MFA without replaying the protocol request', async t => {
+  const { app, api, button, go, page, usePasskey } = await fixture(t);
+  const loginGroups = [{ name: 'team-a' }, { name: 'team-b' }];
+  api['group/getgroupwithapplication'] = url => ({ name: url.searchParams.get('groupName') ?? '', loginGroups, defaultApplication: app });
+  api['auth/login'] = { requireMfa: true, mfaVerifyId: 'fixture', preferredMfa: 'RecoveryCode', avaliableMfa: ['RecoveryCode'] };
+  api['auth/logout'] = {};
+  await page.route(`${origin}/return**`, route => route.fulfill({ body: 'fixture' }));
+  await go(`/auth/login?client_id=${app.clientId}&response_type=code&state=sample&redirect_uri=${encodeURIComponent(origin + '/return')}`);
+  await page.locator('.login__organization .n-base-selection').click();
+  await page.getByText('team-b', { exact: true }).click();
+  await usePasskey();
+  await page.waitForURL('**/auth/mfaVerify');
+  api['auth/login'] = { accessToken: 'fixture', code: 'fixture-code' };
+  await page.locator('.mfa__form input').fill('fixture');
+  await button('验证').click();
+  await page.waitForURL(url => url.pathname === '/return');
+  await go('/auth/logout');
+  assert.equal(page.url(), origin + '/auth/login/team-b');
 });
 
 test('Explicit unauthorized organization fails without retrying another organization', async t => {
@@ -1047,3 +1155,184 @@ for (const fail of [true, false]) {
     }
   });
 }
+
+test('Initial password change validates strength live without persisting credentials', async t => {
+  const { api, button, calls, capture, go, page } = await fixture(t);
+  api['auth/login'] = { requirePasswordChange: true, passwordChangeId: 'one-time-challenge', passwordMinLength: 8 };
+  api['auth/changeinitialpassword'] = null;
+  const loginPath = '/auth/login/team?redirect=%2Fworkspace';
+  await go(loginPath);
+  await page.locator('.login input:visible').first().fill('alice');
+  await page.locator('.login input[type=password]').fill('initial-password-fixture');
+  await page.getByRole('button', { name: /^登\s*录$/ }).click();
+  await page.getByRole('heading', { name: '更换初始密码' }).waitFor();
+  const input = page.getByLabel('新密码', { exact: true });
+  const requirements = page.locator('#initial-password-requirements');
+  assert.equal(await requirements.isVisible(), false);
+  await input.focus();
+  await requirements.waitFor();
+  const hints = await requirements.locator('li').allTextContents();
+  assert.deepEqual(hints, [
+    '密码至少包含 8 个字符。',
+    '至少一个大写英文字母（A–Z）',
+    '至少一个小写英文字母（a–z）',
+    '至少一个数字（0–9）',
+    '至少一个特殊符号（如 !、#、$）',
+  ]);
+  assert.equal(await requirements.getByRole('img', { name: '未满足' }).count(), 5);
+  assert.equal(page.url(), `${origin}/auth/change-initial-password`);
+  assert.ok(!calls.some(c => c.key === 'user/info'));
+  const fill = async password => {
+    await page.getByLabel('新密码', { exact: true }).fill(password);
+    await page.getByLabel('确认密码', { exact: true }).fill(password);
+  };
+  const feedback = page.locator('.initial-password .n-form-item-feedback--error');
+  await input.fill('Aa1' + '😀'.repeat(4));
+  await feedback.getByText('密码至少包含 8 个字符。', { exact: true }).waitFor();
+  assert.equal(await requirements.getByRole('img', { name: '已满足' }).count(), 4);
+  assert.equal(await requirements.locator('li').first().getByRole('img', { name: '未满足' }).count(), 1);
+  await input.fill('Aa1中文中文中');
+  await feedback.getByText('至少一个特殊符号（如 !、#、$）', { exact: true }).waitFor();
+  await input.fill('Aa1' + '😀'.repeat(18));
+  await feedback.getByText('密码过长，请缩短后重试。', { exact: true }).waitFor();
+  assert.equal(await input.evaluate(el => document.activeElement === el), true);
+  assert.ok(!calls.some(c => c.key === 'auth/changeinitialpassword'));
+
+  const newPassword = 'Aa1' + '😀'.repeat(5);
+  await input.fill(newPassword);
+  assert.equal(await requirements.getByRole('img', { name: '已满足' }).count(), 5);
+  await fill(newPassword);
+  await requirements.waitFor({ state: 'hidden' });
+  await feedback.waitFor({ state: 'hidden' });
+  await button('更换密码').click();
+  await page.getByRole('alert').filter({ hasText: 'Fixture error' }).waitFor();
+  api['auth/changeinitialpassword'] = {};
+  const body = await capture('auth/changeinitialpassword', () => button('更换密码').click());
+  assert.deepEqual(body, { passwordChangeId: 'one-time-challenge', newPassword });
+  await page.waitForURL(url => url.pathname === '/auth/login/team');
+  assert.equal(new URL(page.url()).searchParams.get('redirect'), '/workspace');
+  assert.equal(await page.locator('.login input[type=password]').inputValue(), '');
+  const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+  assert.doesNotMatch(stored, /one-time-challenge|initial-password-fixture|access-token|😀/);
+  await go('/auth/change-initial-password');
+  await page.getByText('改密请求已失效', { exact: true }).waitFor();
+  assert.equal(await button('更换密码').count(), 0);
+});
+
+test('Initial password change follows MFA and preserves OIDC organization and parameters', async t => {
+  const { api, app, button, calls, capture, go, page, usePasskey } = await fixture(t);
+  api['group/getgroupwithapplication'] = url => ({
+    name: url.searchParams.get('groupName') ?? '',
+    loginGroups: [{ name: 'team' }, { name: 'other' }], defaultApplication: app,
+  });
+  api['auth/login'] = { requireMfa: true, mfaVerifyId: 'mfa-fixture', preferredMfa: 'TOTP', avaliableMfa: ['TOTP'] };
+  const query = `client_id=${app.clientId}&response_type=code&state=original-state&code_challenge=original-challenge`;
+  await go(`/auth/login?${query}`);
+  await page.locator('.login__organization .n-base-selection').click();
+  await page.getByText('team', { exact: true }).click();
+  await usePasskey();
+  await page.waitForURL('**/auth/mfaVerify');
+  api['auth/login'] = {
+    requirePasswordChange: true, passwordChangeId: 'change-after-mfa', passwordMinLength: 12,
+    passwordRequiredCharacters: ['digit'],
+  };
+  for (const [index, digit] of Array.from('123456').entries()) {
+    await page.locator('.mfa__form input').nth(index).fill(digit);
+  }
+  await button('验证').click();
+  await page.getByRole('heading', { name: '更换初始密码' }).waitFor();
+  assert.equal(calls.filter(c => c.key === 'auth/login')[1].body.isMfaVerify, true);
+  api['auth/changeinitialpassword'] = {};
+  const input = page.getByLabel('新密码', { exact: true });
+  await input.fill('abcdefghijkl');
+  const requirements = page.locator('#initial-password-requirements');
+  await requirements.waitFor();
+  assert.deepEqual(await requirements.locator('li').allTextContents(), [
+    '密码至少包含 12 个字符。', '至少一个数字（0–9）',
+  ]);
+  await page.locator('.n-form-item-feedback--error').getByText('至少一个数字（0–9）', { exact: true }).waitFor();
+  await input.fill('abcdefghijk1');
+  await page.getByPlaceholder('确认密码', { exact: true }).fill('abcdefghijk1');
+  const body = await capture('auth/changeinitialpassword', () => button('更换密码').click());
+  assert.equal(body.newPassword, 'abcdefghijk1');
+  await page.waitForURL(url => url.pathname === '/auth/login/team');
+  assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams), Object.fromEntries(new URLSearchParams(query)));
+  assert.ok(!calls.some(c => c.key === 'user/info'));
+});
+
+test('Third-party callback clears its credentials and returns to the original CAS request after initial password change', async t => {
+  const { api, app, button, calls, go, page } = await fixture(t);
+  app.providers = [{ id: 8, type: 'Auth', name: 'demo', subType: 'OIDC', displayName: 'Demo IdP' }];
+  app.providerItems = [{ providerId: 8, type: 'Auth', rule: ['Login'] }];
+  const idp = `${origin}/idp?state=fixture&response_type=code`;
+  api['oauth/getoauthrequest'] = { tempId: 'fixture-id', redirectUrl: idp };
+  await page.route(`${origin}/idp**`, route => route.fulfill({ contentType: 'text/plain', body: 'fixture' }));
+  const loginPath = `/auth/login-cas/${app.clientId}-built-in?service=${encodeURIComponent(origin + '/return?next=%2Fhome')}`;
+  await go(loginPath);
+  await button('Demo IdP').click();
+  await page.waitForURL(idp);
+  api['auth/login'] = { requirePasswordChange: true, passwordChangeId: 'cas-change', passwordMinLength: 12 };
+  await go('/auth/callback?code=idp-sensitive-code&state=fixture');
+  await page.getByRole('heading', { name: '更换初始密码' }).waitFor();
+  assert.equal(page.url(), `${origin}/auth/change-initial-password`);
+  const request = calls.find(c => c.key === 'auth/login');
+  assert.equal(request.body.loginMethod, 'ThirdPart');
+  assert.equal(request.body.type, 'cas');
+  assert.equal(request.body.password, 'idp-sensitive-code');
+  api['auth/changeinitialpassword'] = {};
+  await page.getByPlaceholder('新密码', { exact: true }).fill('NewPassword123!');
+  await page.getByPlaceholder('确认密码', { exact: true }).fill('NewPassword123!');
+  await button('更换密码').click();
+  await page.waitForURL(url => url.pathname === `/auth/login-cas/${app.clientId}-built-in`);
+  assert.equal(new URL(page.url()).searchParams.get('service'), `${origin}/return?next=%2Fhome`);
+  const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+  assert.doesNotMatch(stored, /cas-change|idp-sensitive-code|fixture-id|access-token/);
+});
+
+test('Only top-level group forms send password policy settings', async t => {
+  const { api, button, capture, go, login, page } = await fixture(t);
+  api.group = url => ({
+    id: Number(url.searchParams.get('id')), name: 'Team', displayName: 'Team',
+    parentId: url.searchParams.get('id') === '2' ? 1 : 0,
+    requireInitialPasswordChange: false, passwordMinLength: 18,
+    passwordRequiredCharacters: [],
+  });
+  api['application/getapplicationsbygroupid'] = [];
+  await login('/management/add-group');
+  const toggle = page.getByRole('switch', { name: '首次登录必须更换初始密码' });
+  const length = page.getByRole('textbox', { name: '密码最少字符数' });
+  const lengthRule = page.getByRole('checkbox', { name: '密码最少字符数' });
+  const characterRules = page.getByRole('checkbox', { name: /^至少一个/ });
+  assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+  assert.equal(await length.inputValue(), '8');
+  assert.equal(await lengthRule.getAttribute('aria-checked'), 'true');
+  assert.equal(await lengthRule.isDisabled(), true);
+  assert.equal(await page.getByRole('checkbox', { name: /^至少一个/, checked: true }).count(), 4);
+  await page.getByPlaceholder('请输入群组名').fill('team');
+  await page.getByPlaceholder('请输入群组显示名').fill('Team');
+  await toggle.click();
+  await page.getByRole('checkbox', { name: /大写英文字母/ }).click();
+  await page.getByRole('checkbox', { name: /特殊符号/ }).click();
+  await length.fill('20');
+  const top = await capture('group', () => button('提交').click());
+  assert.equal(top.requireInitialPasswordChange, false);
+  assert.equal(top.passwordMinLength, 20);
+  assert.deepEqual(top.passwordRequiredCharacters, ['lowercase', 'digit']);
+  await page.waitForURL('**/management/group');
+  await go('/management/edit-group/1');
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+  assert.equal(await length.inputValue(), '18');
+  assert.equal(await page.getByRole('checkbox', { name: /^至少一个/, checked: false }).count(), 4);
+  const edited = await capture('group', () => button('提交').click());
+  assert.deepEqual(edited.passwordRequiredCharacters, []);
+  await page.waitForURL('**/management/group');
+  await go('/management/edit-group/2');
+  await page.getByText('子群组继承顶级群组的密码策略。', { exact: true }).waitFor();
+  assert.equal(await toggle.count(), 0);
+  assert.equal(await length.count(), 0);
+  assert.equal(await characterRules.count(), 0);
+  const child = await capture('group', () => button('提交').click());
+  assert.equal(child.id, 2);
+  assert.equal(child.parentId, 1);
+  assert.ok(!('requireInitialPasswordChange' in child || 'passwordMinLength' in child || 'passwordRequiredCharacters' in child));
+});

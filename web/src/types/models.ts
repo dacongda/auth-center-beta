@@ -30,12 +30,18 @@ export interface User extends Omit<BaseModel, 'id'> {
   isForbidden?: boolean;
 }
 
-export interface Group extends BaseModel {
+export interface PasswordPolicySettings {
+  passwordMinLength?: number;
+  passwordRequiredCharacters?: string[];
+}
+
+export interface Group extends BaseModel, PasswordPolicySettings {
   name: string;
   allowBulkSshKeys?: boolean;
   displayName?: string;
   defaultRoles?: string[];
   disableSignup?: boolean;
+  requireInitialPasswordChange?: boolean;
   parentId?: number;
   parentChain?: string;
   topId?: number | null;

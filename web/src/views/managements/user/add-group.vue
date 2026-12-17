@@ -11,9 +11,12 @@ import { useMediaQuery } from '@vueuse/core';
 import {
   NButton,
   NCard,
+  NCheckbox,
+  NCheckboxGroup,
   NForm,
   NFormItem,
   NInput,
+  NInputNumber,
   NSelect,
   NSpin,
   NSwitch,
@@ -33,12 +36,19 @@ import AppPage from '@/components/AppPage.vue';
 import { useZodForm } from '@/composables/use-zod-form';
 import { t } from '@/locales';
 import { businessRoles, isBusinessRole } from '@/utils/group';
+import {
+  DEFAULT_PASSWORD_MIN_LENGTH,
+  PASSWORD_CHARACTER_CLASSES,
+  PASSWORD_MIN_LENGTH_LIMIT,
+  passwordCharacterRequirement,
+  requiredPasswordCharacters,
+} from '@/utils/password-policy';
 
 import { toGroupTreeOptions } from './group-tree';
 
 /**
  * 群组新增 / 编辑共用。
- * 字段与旧版一致：群组名、显示名、默认应用、禁止注册、默认角色组、上级群组。
+ * 密码策略仅由顶级群组设置，下属群组继承。
  * 上级群组由群组列表「增加下属」或用户页右键「添加子群组」通过 ?parentId= 传入。
  */
 defineOptions({ name: 'EditGroup' });
@@ -76,6 +86,15 @@ const schema = () =>
         (value) => value === null || value !== groupId.value,
         t('groups.validation.parentSelf'),
       ),
+    passwordMinLength: z.number().nullable(),
+    passwordRequiredCharacters: z.array(z.enum(PASSWORD_CHARACTER_CLASSES)),
+    requireInitialPasswordChange: z.boolean(),
+  }).refine(({ parentId, passwordMinLength }) => !!parentId || (
+    passwordMinLength !== null && Number.isInteger(passwordMinLength)
+    && passwordMinLength >= DEFAULT_PASSWORD_MIN_LENGTH && passwordMinLength <= PASSWORD_MIN_LENGTH_LIMIT
+  ), {
+    message: t('groups.form.passwordMinLengthHint'),
+    path: ['passwordMinLength'],
   });
 
 type GroupFormValues = z.infer<ReturnType<typeof schema>>;
@@ -89,6 +108,9 @@ function createEmptyValues(): GroupFormValues {
     displayName: '',
     name: '',
     parentId: queryParentId(),
+    passwordMinLength: DEFAULT_PASSWORD_MIN_LENGTH,
+    passwordRequiredCharacters: requiredPasswordCharacters(),
+    requireInitialPasswordChange: true,
   };
 }
 
@@ -101,10 +123,18 @@ function toFormValues(group: Group): GroupFormValues {
     displayName: group.displayName ?? '',
     name: group.name,
     parentId: group.parentId ?? 0,
+    passwordMinLength: group.passwordMinLength ?? DEFAULT_PASSWORD_MIN_LENGTH,
+    passwordRequiredCharacters: requiredPasswordCharacters(group.passwordRequiredCharacters),
+    requireInitialPasswordChange: group.requireInitialPasswordChange ?? true,
   };
 }
 
 const form = useZodForm(schema, createEmptyValues());
+const passwordRules = computed(() => ['length', ...form.model.passwordRequiredCharacters]);
+
+function updatePasswordRules(values: Array<number | string>) {
+  form.model.passwordRequiredCharacters = requiredPasswordCharacters(values);
+}
 
 const groupTree = ref<TreeOption[]>([]);
 const applicationOptions = ref<SelectOption[]>([]);
@@ -162,6 +192,11 @@ async function handleSubmit(): Promise<void> {
       displayName: values.displayName.trim(),
       name: values.name.trim(),
       parentId: values.parentId ?? 0,
+      ...(!values.parentId ? {
+        passwordMinLength: values.passwordMinLength ?? DEFAULT_PASSWORD_MIN_LENGTH,
+        passwordRequiredCharacters: values.passwordRequiredCharacters,
+        requireInitialPasswordChange: values.requireInitialPasswordChange,
+      } : {}),
     };
     if (groupId.value) {
       await updateGroupApi({ ...payload, id: groupId.value });
@@ -243,6 +278,42 @@ watch(groupId, () => {
             <NSwitch v-model:value="form.model.disableSignup" />
           </NFormItem>
 
+          <template v-if="!form.model.parentId">
+            <NFormItem :label="t('groups.form.requireInitialPasswordChange')" :feedback="t('groups.form.requireInitialPasswordChangeHint')">
+              <NSwitch v-model:value="form.model.requireInitialPasswordChange" :aria-label="t('groups.form.requireInitialPasswordChange')" />
+            </NFormItem>
+            <NFormItem
+              :feedback="form.feedback('passwordMinLength') ?? t('groups.form.passwordMinLengthHint')"
+              :label="t('groups.form.passwordPolicy')"
+              :validation-status="form.status('passwordMinLength')"
+            >
+              <NCheckboxGroup
+                class="group-password-rules"
+                :aria-label="t('groups.form.passwordPolicy')"
+                :value="passwordRules"
+                @update:value="updatePasswordRules"
+              >
+                <div class="group-password-rules__length">
+                  <NCheckbox value="length" aria-disabled="true" disabled>{{ t('groups.form.passwordMinLength') }}</NCheckbox>
+                  <NInputNumber
+                    v-model:value="form.model.passwordMinLength"
+                    :input-props="{ 'aria-label': t('groups.form.passwordMinLength') }"
+                    :min="DEFAULT_PASSWORD_MIN_LENGTH"
+                    :max="PASSWORD_MIN_LENGTH_LIMIT"
+                    :precision="0"
+                    @update:value="form.clearError('passwordMinLength')"
+                  />
+                </div>
+                <NCheckbox v-for="rule in PASSWORD_CHARACTER_CLASSES" :key="rule" :value="rule">
+                  {{ passwordCharacterRequirement(rule) }}
+                </NCheckbox>
+              </NCheckboxGroup>
+            </NFormItem>
+          </template>
+          <NFormItem v-else :label="t('groups.form.passwordPolicy')">
+            {{ t('groups.form.inheritPasswordPolicy') }}
+          </NFormItem>
+
           <NFormItem :label="t('groups.form.allowBulkSshKeys')" :feedback="t('groups.form.bulkSshKeysHint')">
             <NSwitch v-model:value="form.model.allowBulkSshKeys" :aria-label="t('groups.form.allowBulkSshKeys')" />
           </NFormItem>
@@ -290,3 +361,22 @@ watch(groupId, () => {
     </NCard>
   </AppPage>
 </template>
+
+<style scoped>
+.group-password-rules {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.group-password-rules__length {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.group-password-rules__length .n-input-number {
+  width: 100px;
+}
+</style>

@@ -109,7 +109,8 @@ namespace AuthCenter.Controllers
 
             try
             {
-                _authCenterDbContext.User.Add(AccountSecurity.Create(request));
+                var policy = await PasswordPolicy.SettingsAsync(_authCenterDbContext, request.GroupId);
+                _authCenterDbContext.User.Add(AccountSecurity.Create(request, policy.MinimumLength, policy.RequiredCharacters));
                 await _authCenterDbContext.SaveChangesAsync();
             }
             catch (ValidationException exception)
@@ -190,20 +191,31 @@ namespace AuthCenter.Controllers
             }
             var importedUsers = new List<User>();
             var changedIds = new List<string>();
+            var passwordSettings = new Dictionary<int, PasswordPolicy.Settings>();
+            async Task<PasswordPolicy.Settings> PasswordSettings(int? id)
+            {
+                var key = id ?? 0;
+                if (!passwordSettings.TryGetValue(key, out var policy))
+                    passwordSettings[key] = policy = await PasswordPolicy.SettingsAsync(_authCenterDbContext, id);
+                return policy;
+            }
             foreach (var row in rows)
             {
                 try
                 {
                     if (existingUsers.TryGetValue(row.Account.Id, out var existing))
                     {
-                        if (row.Account.ApplyTo(existing, targetGroupId, User, groupIdProvided: groupId.HasValue)) changedIds.Add(existing.Id);
+                        var policy = row.Account.Password is null ? PasswordPolicy.DefaultSettings()
+                            : await PasswordSettings(groupId.HasValue ? targetGroupId : existing.GroupId);
+                        if (row.Account.ApplyTo(existing, targetGroupId, User, groupId.HasValue, policy.MinimumLength, policy.RequiredCharacters)) changedIds.Add(existing.Id);
                         importedUsers.Add(existing);
                     }
                     else
                     {
                         // New accounts require their own Name and plaintext Password; updates may omit either.
                         if (string.IsNullOrWhiteSpace(row.Account.Name)) throw new ValidationException("新用户姓名不能为空");
-                        var added = row.Account.Create(targetGroupId);
+                        var policy = await PasswordSettings(targetGroupId);
+                        var added = row.Account.Create(targetGroupId, policy.MinimumLength, policy.RequiredCharacters);
                         _authCenterDbContext.User.Add(added);
                         importedUsers.Add(added);
                     }
@@ -266,7 +278,15 @@ namespace AuthCenter.Controllers
             var user = await EditableUsers.FirstOrDefaultAsync(u => u.Id == request.Id);
             if (user is null) return JSONResult.ResponseError("无此用户");
             var oldGroupId = user.GroupId;
-            var changed = AccountSecurity.ApplyUpdate(user, request, User);
+            if (!admin && !string.IsNullOrEmpty(request.NewPassword)) return JSONResult.ResponseError("只有管理员可以重设密码");
+            bool changed;
+            try
+            {
+                var policy = string.IsNullOrEmpty(request.NewPassword) ? PasswordPolicy.DefaultSettings()
+                    : await PasswordPolicy.SettingsAsync(_authCenterDbContext, request.GroupIdProvided ? request.GroupId : oldGroupId);
+                changed = AccountSecurity.ApplyUpdate(user, request, User, policy.MinimumLength, policy.RequiredCharacters);
+            }
+            catch (ValidationException exception) { return JSONResult.ResponseError(exception.Message); }
             List<UserSession> sessions = [];
             await using (var transaction = await _authCenterDbContext.Database.BeginTransactionAsync())
             {
@@ -325,7 +345,8 @@ namespace AuthCenter.Controllers
             var destination = (request.Type == "Email" ? request.Email : request.Phone)?.Trim() ?? "";
             if (request.Type == "Password")
             {
-                try { passwordHash = AccountSecurity.HashPassword(request.NewPassword); }
+                var policy = await PasswordPolicy.SettingsAsync(_authCenterDbContext, curUser.GroupId);
+                try { passwordHash = AccountSecurity.HashPassword(request.NewPassword, policy.MinimumLength, curUser, policy.RequiredCharacters); }
                 catch (ValidationException exception) { return JSONResult.ResponseError(exception.Message); }
             }
             else
@@ -358,7 +379,7 @@ namespace AuthCenter.Controllers
                     setter.SetProperty(u => u.SecurityStamp, stamp).SetProperty(u => u.UpdatedAt, now);
                     if (request.Type == "Password")
                     {
-                        setter.SetProperty(u => u.Password, passwordHash);
+                        setter.SetProperty(u => u.Password, passwordHash).SetProperty(u => u.PasswordIsInitial, false);
                     }
                     else if (request.Type == "Email")
                     {

@@ -15,7 +15,7 @@ export default {
     invalidUrl: '链接格式不正确',
     max: '不能大于 {max}',
     min: '不能小于 {min}',
-    passwordMaxBytes: '密码不能超过 72 个 UTF-8 字节',
+    passwordMaxBytes: '密码过长，请缩短后重试。',
     passwordStrength: '密码强度：{score}/5',
     required: '此项为必填项',
     tooLong: '最多 {max} 个字符',

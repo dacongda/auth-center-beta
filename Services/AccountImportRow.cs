@@ -63,7 +63,7 @@ public sealed class AccountImportRow
         };
     }
 
-    public User Create(int? groupId)
+    public User Create(int? groupId, int minimumLength = PasswordPolicy.DefaultMinLength, string[]? requiredCharacters = null)
     {
         if (string.IsNullOrWhiteSpace(Name)) throw new ValidationException("新增用户必须提供Name");
         return AccountSecurity.Create(new CreateUserRequest
@@ -77,17 +77,17 @@ public sealed class AccountImportRow
             IsAdmin = IsAdmin ?? false,
             IsForbidden = IsForbidden ?? false,
             GroupId = groupId,
-        });
+        }, minimumLength, requiredCharacters);
     }
 
-    public bool ApplyTo(User user, int? groupId, ClaimsPrincipal caller, bool groupIdProvided = false)
+    public bool ApplyTo(User user, int? groupId, ClaimsPrincipal caller, bool groupIdProvided = false,
+        int minimumLength = PasswordPolicy.DefaultMinLength, string[]? requiredCharacters = null)
     {
-        // Validate/hash before mutating the tracked account, and never copy defaults over MFA/credential state.
-        var passwordHash = Password is null ? null : AccountSecurity.HashPassword(Password);
         var request = new UpdateUserRequest
         {
             Id = Id,
             Name = Name ?? user.Name,
+            NewPassword = Password,
             Roles = Roles,
             IsAdmin = IsAdmin,
             IsForbidden = IsForbidden,
@@ -95,13 +95,6 @@ public sealed class AccountImportRow
         if (groupIdProvided) request.GroupId = groupId;
         if (Email is not null) request.Email = Email;
         if (Phone is not null) request.Phone = Phone;
-        var changed = AccountSecurity.ApplyUpdate(user, request, caller);
-        if (passwordHash is not null)
-        {
-            user.Password = passwordHash;
-            user.SecurityStamp = Guid.NewGuid().ToString("N");
-            changed = true;
-        }
-        return changed;
+        return AccountSecurity.ApplyUpdate(user, request, caller, minimumLength, requiredCharacters);
     }
 }

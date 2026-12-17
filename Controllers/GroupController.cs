@@ -127,6 +127,8 @@ namespace AuthCenter.Controllers
                 Name = selected?.Name ?? "",
                 DisplayName = selected?.DisplayName,
                 DisableSignup = selected?.DisableSignup,
+                PasswordMinLength = selected?.PasswordMinLength,
+                PasswordRequiredCharacters = selected?.PasswordRequiredCharacters,
                 DefaultApplicationId = selected?.DefaultApplicationId,
                 DefaultApplication = app.GetMaskedApplicationObj(),
                 LoginGroups = allowed?.Select(g => new { g.Name, g.DisplayName })
@@ -167,6 +169,8 @@ namespace AuthCenter.Controllers
                 return JSONResult.ResponseError("默认应用必须已授权该群组");
 
             var moving = !create && input.ParentId != target.ParentId;
+            var enforcingInitialPasswords = !create && input.ParentId == 0 && !target.RequireInitialPasswordChange
+                && input.RequireInitialPasswordChange;
             var renamingRoot = !create && target.ParentId == 0 && target.Name != name;
             if (moving && target.ParentId == 0 && _authCenterDbContext.VirtualGroups.Any(v => v.RootGroupId == id))
                 return JSONResult.ResponseError("请先处理该组织的虚拟群组再移动");
@@ -176,10 +180,10 @@ namespace AuthCenter.Controllers
                 foreach (var child in _authCenterDbContext.VirtualGroups.Where(g => g.RootGroupId == id))
                     GroupHierarchy.SetVirtualChain(child, target);
             if (create) _authCenterDbContext.Group.Add(target);
-            if (moving)
+            if (moving || enforcingInitialPasswords)
             {
-                // A move can change both organization and console privileges, without changing any User.GroupId.
                 var members = _authCenterDbContext.User.Where(u => u.GroupId.HasValue && subtree.Contains(u.GroupId.Value));
+                if (!moving) members = members.Where(u => u.PasswordIsInitial);
                 members.ExecuteUpdate(set => set.SetProperty(u => u.SecurityStamp, u => Guid.NewGuid().ToString()));
                 _authCenterDbContext.UserSessions.Where(s => members.Any(u => u.Id == s.UserId)).ExecuteDelete();
             }

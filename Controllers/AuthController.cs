@@ -105,7 +105,7 @@ namespace AuthCenter.Controllers
                 if (loginUser.TrustMfa)
                     HttpContext.Session.Set($"mfa:trust:{dbUser!.Id}:{dbUser.SecurityStamp}", BitConverter.GetBytes(DateTimeOffset.UtcNow.AddDays(7).Ticks));
                 dbUser!.LoginApplication = userObj.LoginApplication;
-                return await HandleUserLogin(loginUser, dbUser, curApplication, userObj.LoginVia);
+                return await HandleUserLogin(loginUser, dbUser, group, curApplication, userObj.LoginVia);
             }
 
             // Thirdpart login
@@ -288,9 +288,9 @@ namespace AuthCenter.Controllers
                 if (trustMfaUntilBytes is not null)
                 {
                     var trustUntil = BitConverter.ToInt64(trustMfaUntilBytes);
-                    if  (DateTimeOffset.UtcNow.Ticks < trustUntil)
+                    if (DateTimeOffset.UtcNow.Ticks < trustUntil && !PasswordPolicy.RequiresChange(user, group))
                     {
-                        return await HandleUserLogin(loginUser, user, curApplication, loginVia);
+                        return await HandleUserLogin(loginUser, user, group, curApplication, loginVia);
                     }
 
                     HttpContext.Session.Remove($"mfa:trust:{user.Id}:{user.SecurityStamp}");
@@ -329,7 +329,7 @@ namespace AuthCenter.Controllers
                 });
             }
 
-            return await HandleUserLogin(loginUser, user, curApplication, loginVia);
+            return await HandleUserLogin(loginUser, user, group, curApplication, loginVia);
         }
 
         private static CachedUser? ReadTicket(string? json)
@@ -382,7 +382,7 @@ namespace AuthCenter.Controllers
             return false;
         }
 
-        private async Task<JSONResult> HandleUserLogin(LoginUser loginUser, User user, Application application, string loginVia)
+        private async Task<JSONResult> HandleUserLogin(LoginUser loginUser, User user, Group group, Application application, string loginVia)
         {
             if (loginUser.Type is not ("login" or "oauth" or "saml" or "cas"))
                 return JSONResult.ResponseError("登陆类型错误");
@@ -408,6 +408,16 @@ namespace AuthCenter.Controllers
             if (loginUser.Type == "cas" && (Request.Query["service"].Count != 1
                 || !RedirectUriPolicy.IsAllowed(Request.Query["service"], application.RedirectUrls)))
                 return JSONResult.ResponseError("目标地址不在许可地址内");
+
+            if (PasswordPolicy.RequiresChange(user, group))
+            {
+                // This challenge is not a login session or a protocol grant.
+                var id = Guid.NewGuid().ToString("N");
+                var ticket = new InitialPasswordTicket(user.Id, user.SecurityStamp, HttpContext.Session.Id, group.Id);
+                await _cache.SetStringAsync($"Login:PasswordChange:{id}", JsonSerializer.Serialize(ticket),
+                    new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5) });
+                return JSONResult.ResponseOk(new { RequirePasswordChange = true, PasswordChangeId = id, group.PasswordMinLength, group.PasswordRequiredCharacters });
+            }
             string accessToken = "";
 
             // Separate management/protocol session entities: a tracked primary key must never be rewritten.
@@ -599,6 +609,36 @@ namespace AuthCenter.Controllers
             return JSONResult.ResponseError("登陆类型错误");
         }
         
+        private sealed record InitialPasswordTicket(string UserId, string SecurityStamp, string SessionId, int GroupId);
+
+        [HttpPost("changeInitialPassword", Name = "ChangeInitialPassword")]
+        [AllowAnonymous]
+        [EnableRateLimiting("passwordChange")]
+        public async Task<JSONResult> ChangeInitialPassword(ChangeInitialPasswordRequest request)
+        {
+            const string expired = "改密验证已失效，请重新登录";
+            if (!Guid.TryParseExact(request.PasswordChangeId, "N", out _)) return JSONResult.ResponseError(expired);
+            var key = $"Login:PasswordChange:{request.PasswordChangeId}";
+            var cached = await _cache.GetStringAsync(key);
+            var ticket = cached is null ? null : JsonSerializer.Deserialize<InitialPasswordTicket>(cached);
+            if (ticket is null || ticket.SessionId != HttpContext.Session.Id) return JSONResult.ResponseError(expired);
+
+            var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group).FirstOrDefaultAsync(u => u.Id == ticket.UserId);
+            if (user is null || !AccountSecurity.IsCurrent(user, ticket.SecurityStamp) || GroupHierarchy.RootId(user) != ticket.GroupId)
+                return JSONResult.ResponseError(expired);
+            var group = await _authCenterDbContext.PhysicalGroups.AsNoTracking().FirstOrDefaultAsync(g => g.Id == ticket.GroupId && g.ParentId == 0);
+            if (group is null || !PasswordPolicy.RequiresChange(user, group)) return JSONResult.ResponseError(expired);
+
+            string passwordHash;
+            try { passwordHash = AccountSecurity.HashPassword(request.NewPassword, group.PasswordMinLength, user, group.PasswordRequiredCharacters); }
+            catch (ValidationException exception) { return JSONResult.ResponseError(exception.Message); }
+            if (!await AtomicCache.RemoveStringIfEqualsAsync(redis, key, cached!)) return JSONResult.ResponseError(expired);
+
+            return await SavePersonalPasswordAsync(user, passwordHash)
+                ? JSONResult.ResponseOk("密码已修改，请使用新密码重新登录")
+                : JSONResult.ResponseError(expired);
+        }
+
         [HttpPost("register", Name = "Register user")]
         public async Task<JSONResult> Register(RegisterUser registerUser)
         {
@@ -639,6 +679,8 @@ namespace AuthCenter.Controllers
             }
 
             User user = new() { Id = registerUser.Id, Name = registerUser.Name, Email = registerUser.Email, Phone = registerUser.Phone, GroupId = group.Id };
+            try { PasswordPolicy.Validate(registerUser.Password, group.PasswordMinLength, requiredCharacters: group.PasswordRequiredCharacters); }
+            catch (ValidationException exception) { return JSONResult.ResponseError(exception.Message); }
 
             // Check email code if email provider exist and enable Register check
             var emailProviderItem = curApplication.ProviderItems.Where(pItem => pItem.Type == "Email").FirstOrDefault();
@@ -668,7 +710,6 @@ namespace AuthCenter.Controllers
 
             // Group roles are inherited dynamically. Copying them here would survive later moves and revocations.
             user.Password = BCrypt.Net.BCrypt.HashPassword(registerUser.Password);
-
             _authCenterDbContext.User.Add(user);
             await _authCenterDbContext.SaveChangesAsync();
 
@@ -981,8 +1022,6 @@ namespace AuthCenter.Controllers
         [AllowAnonymous]
         public async Task<JSONResult> ResetPassword(ResetPasswordRequest request)
         {
-            if (string.IsNullOrWhiteSpace(request.Password) || request.Password.Length < 8 || Encoding.UTF8.GetByteCount(request.Password) > 72)
-                return JSONResult.ResponseError("密码至少8字符且不超过72字节");
             JwtSecurityToken token;
             try { token = new JwtSecurityToken(request.ResetToken); }
             catch (ArgumentException) { return JSONResult.ResponseError("链接已失效"); }
@@ -1003,17 +1042,28 @@ namespace AuthCenter.Controllers
                     || ApplicationRolePolicy.IsVirtualMember(app, user!))
                 || token.Claims.FirstOrDefault(c => c.Type == "security_stamp")?.Value != user!.SecurityStamp)
                 return JSONResult.ResponseError("链接已失效");
+            var policy = await PasswordPolicy.SettingsAsync(_authCenterDbContext, user!.GroupId);
+            string passwordHash;
+            try { passwordHash = AccountSecurity.HashPassword(request.Password, policy.MinimumLength, user, policy.RequiredCharacters); }
+            catch (ValidationException exception) { return JSONResult.ResponseError(exception.Message); }
             if (!await AtomicCache.RemoveStringIfEqualsAsync(redis, key, cached!)) return JSONResult.ResponseError("链接已使用");
 
-            var passwordHash = BCrypt.Net.BCrypt.HashPassword(request.Password);
+            return await SavePersonalPasswordAsync(user, passwordHash)
+                ? JSONResult.ResponseOk("密码已重置，所有旧会话已失效，请重新登录")
+                : JSONResult.ResponseError("重置失败，请重新申请链接");
+        }
+
+        private async Task<bool> SavePersonalPasswordAsync(User user, string passwordHash)
+        {
             var nextStamp = Guid.NewGuid().ToString("N");
             await using var transaction = await _authCenterDbContext.Database.BeginTransactionAsync();
-            var affected = await _authCenterDbContext.User.Where(u => u.Id == user.Id && u.SecurityStamp == user.SecurityStamp)
-                .ExecuteUpdateAsync(s => s.SetProperty(u => u.Password, passwordHash).SetProperty(u => u.SecurityStamp, nextStamp));
-            if (affected != 1) return JSONResult.ResponseError("重置失败，请重新申请链接");
+            var affected = await _authCenterDbContext.User.Where(u => u.Id == user.Id && !u.IsForbidden && u.SecurityStamp == user.SecurityStamp)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.Password, passwordHash).SetProperty(u => u.PasswordIsInitial, false)
+                    .SetProperty(u => u.SecurityStamp, nextStamp).SetProperty(u => u.UpdatedAt, DateTime.UtcNow));
+            if (affected != 1) return false;
             await _authCenterDbContext.UserSessions.Where(s => s.UserId == user.Id).ExecuteDeleteAsync();
             await transaction.CommitAsync();
-            return JSONResult.ResponseOk("密码已重置，所有旧会话已失效，请重新登录");
+            return true;
         }
 
         private string VerifyCaptchaCode(Application app, string captchaId, string captchaCode, bool mustVerify)

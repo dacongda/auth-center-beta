@@ -63,6 +63,10 @@ namespace AuthCenter.Models
         [Newtonsoft.Json.JsonIgnore]
         public string? Password { get; set; }
 
+        /// <summary>当前密码由管理员设置，尚未经用户更换。</summary>
+        [XmlIgnore, System.Text.Json.Serialization.JsonIgnore, Newtonsoft.Json.JsonIgnore]
+        public bool PasswordIsInitial { get; set; }
+
         /// <summary>账号凭证世代。安全状态变化时旋转；绝不由客户端绑定或对外序列化。</summary>
         [XmlIgnore]
         [System.Text.Json.Serialization.JsonIgnore]

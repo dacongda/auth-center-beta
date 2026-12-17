@@ -3,11 +3,11 @@ import '@/styles/global.scss';
 import { createApp } from 'vue';
 
 import { setUnauthorizedHandler } from '@/api/client';
-import { LOGIN_PATH } from '@/constants';
 import { loadRuntimeLoginConfig } from '@/login-config';
 import { setupI18n } from '@/locales';
 import { router } from '@/router';
 import { pinia, useAccessStore, usePreferencesStore, useUserStore } from '@/stores';
+import { resolveLoginLocation } from '@/stores/auth';
 import { setupZodErrorMap } from '@/utils/zod';
 
 import App from './app.vue';
@@ -28,15 +28,17 @@ async function bootstrap() {
 
   // 401 统一处理：清空登录态并回登录页（带 redirect）
   setUnauthorizedHandler(() => {
-    useAccessStore().reset();
+    const accessStore = useAccessStore();
+    if (!accessStore.accessToken) return;
+    const login = resolveLoginLocation();
+    accessStore.reset();
     useUserStore().reset();
 
     const current = router.currentRoute.value;
     // 首次导航失败时由守卫保留真正的目标；回调和注销页自行显示失败原因。
-    if (!current.matched.length || current.path === LOGIN_PATH
-      || current.name === 'Logout' || current.name === 'Callback') return;
+    if (!current.matched.length || current.meta.ignoreAccess) return;
     void router.replace({
-      path: LOGIN_PATH,
+      ...login,
       query: { redirect: encodeURIComponent(current.fullPath) },
     });
   });

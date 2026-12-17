@@ -207,7 +207,7 @@ public sealed class OrganizationDatabaseTests
         foreach (var id in new int?[] { 1, 12, null, 0, 999 })
         {
             Assert.NotEqual(0, (await users.Update(new() { Id = "member", Name = "changed", GroupId = id })).code);
-            Assert.NotEqual(0, (await users.Add(new() { Id = "new", Name = "new", Password = "temporary", GroupId = id })).code);
+            Assert.NotEqual(0, (await users.Add(new() { Id = "new", Name = "new", Password = "Temporary-test-42", GroupId = id })).code);
         }
         Assert.Equal(0, (await users.Update(new() { Id = "member", Name = "updated", GroupId = 21 })).code);
         users.Request.Form = ImportForm("member", "outside");

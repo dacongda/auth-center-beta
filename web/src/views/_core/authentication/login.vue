@@ -176,6 +176,10 @@ const loginType = computed<'cas' | 'login' | 'oauth' | 'saml'>(() => {
 
 // SAML/CAS 的路径可能附带群组名；群组接口解析后返回的 clientId 才是实际应用 ID。
 const protocolClientId = computed(() => application.value?.clientId || String(route.params.clientId ?? ''));
+// 若入口未指定组织且存在多选，重登 URL 须显式带上本次选中的组织。
+const protocolRouteClientId = computed(() => group.value?.name && typeof route.params.clientId === 'string'
+  ? route.params.clientId : undefined);
+const defaultLoginRoute = computed(() => route.name === 'Login' && !!group.value?.name);
 
 const codeRule = computed(() => {
   const methods = (application.value?.loginMethods ?? []).filter((item) => item.name?.toLowerCase() === 'code');
@@ -324,7 +328,10 @@ async function doLogin() {
       oAuthParams.client_id = protocolClientId.value;
     }
 
-    const result = await authStore.authLogin(params, oAuthParams);
+    const result = await authStore.authLogin(params, oAuthParams, {
+      defaultLoginRoute: defaultLoginRoute.value,
+      protocolRouteClientId: protocolRouteClientId.value,
+    });
     if (rememberMe.value && account) setStorage(ACCOUNT_KEY, account);
     else removeStorage(ACCOUNT_KEY);
     if (result?.requireMfa) {
@@ -416,7 +423,9 @@ async function handleThirdParty(provider: Provider) {
       applicationId: application.value.id,
       applicationName: application.value.name,
       clientId: searchParams.get('client_id'),
+      defaultLoginRoute: defaultLoginRoute.value,
       groupName: groupName.value,
+      protocolRouteClientId: protocolRouteClientId.value,
       providerName: provider.name,
       rememberMe: rememberMe.value,
       search: Object.fromEntries(searchParams),

@@ -5,6 +5,7 @@ import { defineStore } from 'pinia';
 import { getStorage, removeStorage, setStorage } from '@/utils/storage';
 
 const TOKEN_KEY = 'access-token';
+const LOGIN_GROUP_KEY = 'login-group-name';
 const CODES_KEY = 'access-codes';
 
 /**
@@ -13,11 +14,15 @@ const CODES_KEY = 'access-codes';
  */
 export const useAccessStore = defineStore('access', () => {
   const accessToken = ref<null | string>(getStorage<null | string>(TOKEN_KEY, null));
+  // 只记录签发当前令牌时选定的顶级组织，不能用用户的直属子组或最近浏览的登录页代替。
+  const loginGroupName = ref(accessToken.value ? getStorage<null | string>(LOGIN_GROUP_KEY, null) : null);
   const accessCodes = ref<string[]>(getStorage<string[]>(CODES_KEY, []));
 
-  watch(accessToken, (token) => {
+  watch([accessToken, loginGroupName], ([token, groupName]) => {
     if (token) setStorage(TOKEN_KEY, token);
     else removeStorage(TOKEN_KEY);
+    if (token && groupName) setStorage(LOGIN_GROUP_KEY, groupName);
+    else removeStorage(LOGIN_GROUP_KEY);
   });
 
   watch(
@@ -30,8 +35,9 @@ export const useAccessStore = defineStore('access', () => {
 
   const isLoggedIn = computed(() => Boolean(accessToken.value));
 
-  function setAccessToken(token: null | string) {
+  function setAccessToken(token: null | string, groupName?: string) {
     accessToken.value = token || null;
+    loginGroupName.value = token && groupName ? groupName : null;
   }
 
   function setAccessCodes(codes: string[]) {
@@ -39,7 +45,7 @@ export const useAccessStore = defineStore('access', () => {
   }
 
   function reset() {
-    accessToken.value = null;
+    setAccessToken(null);
     accessCodes.value = [];
   }
 
@@ -47,6 +53,7 @@ export const useAccessStore = defineStore('access', () => {
     accessCodes,
     accessToken,
     isLoggedIn,
+    loginGroupName,
     reset,
     setAccessCodes,
     setAccessToken,

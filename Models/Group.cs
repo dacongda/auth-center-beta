@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+using AuthCenter.Services;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 
@@ -27,6 +27,11 @@ namespace AuthCenter.Models
         public bool DisableSignup { get; set; } = false;
         /// <summary>允许批量读取本群组成员的 SSH 公钥。</summary>
         public bool AllowBulkSshKeys { get; set; }
+        /// <summary>顶级群组的密码策略，适用于整个组织。</summary>
+        public bool RequireInitialPasswordChange { get; set; } = true;
+        [Range(PasswordPolicy.DefaultMinLength, 64)]
+        public int PasswordMinLength { get; set; } = PasswordPolicy.DefaultMinLength;
+        public string[] PasswordRequiredCharacters { get; set; } = PasswordPolicy.DefaultRequiredCharacters();
         /// <summary>
         /// 上级Id
         /// </summary>

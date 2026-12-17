@@ -42,6 +42,7 @@ namespace AuthCenter.Data
         {
             modelBuilder.Entity<User>().Property(u => u.SecurityStamp)
                 .IsConcurrencyToken().HasDefaultValueSql("replace(gen_random_uuid()::text, '-', '')");
+            modelBuilder.Entity<User>().Property(u => u.PasswordIsInitial).HasDefaultValue(false);
 
             modelBuilder.Entity<UserSshKey>(key =>
             {
@@ -54,6 +55,9 @@ namespace AuthCenter.Data
             modelBuilder.Entity<Group>(group =>
             {
                 group.Property(g => g.AllowBulkSshKeys).HasDefaultValue(false);
+                group.Property(g => g.RequireInitialPasswordChange).HasDefaultValue(true);
+                group.Property(g => g.PasswordMinLength).HasDefaultValue(PasswordPolicy.DefaultMinLength);
+                group.Property(g => g.PasswordRequiredCharacters).HasDefaultValueSql("ARRAY['uppercase','lowercase','digit','special']::text[]");
                 group.HasDiscriminator(g => g.IsVirtual).HasValue<Group>(false).HasValue<VirtualGroup>(true);
                 group.HasIndex(g => g.Name).IsUnique().HasFilter("NOT is_virtual");
             });
@@ -250,11 +254,18 @@ namespace AuthCenter.Data
                         {
                             Id = "admin",
                             Name = "admin",
-                            Password = BCrypt.Net.BCrypt.HashPassword("rootroot"),
+                            Password = BCrypt.Net.BCrypt.HashPassword(PasswordPolicy.BootstrapPassword),
+                            PasswordIsInitial = true,
                             GroupId = defaultGroup.Id,
                             IsAdmin = true
                         });
                         context.SaveChanges();
+                    }
+                    else if (!defaultUser.PasswordIsInitial && PasswordPolicy.IsBootstrapPassword(defaultUser))
+                    {
+                        defaultUser.PasswordIsInitial = true;
+                        defaultUser.SecurityStamp = Guid.NewGuid().ToString("N");
+                        context.Set<UserSession>().Where(s => s.UserId == defaultUser.Id).ExecuteDelete();
                     }
 
                     context.SaveChanges();

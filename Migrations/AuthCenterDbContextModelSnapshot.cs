@@ -252,6 +252,16 @@ namespace AuthCenter.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("parent_id");
 
+                    b.Property<int>("PasswordMinLength").ValueGeneratedOnAdd()
+                        .HasColumnType("integer").HasDefaultValue(8).HasColumnName("password_min_length");
+
+                    b.PrimitiveCollection<string[]>("PasswordRequiredCharacters").IsRequired().ValueGeneratedOnAdd()
+                        .HasColumnType("text[]").HasColumnName("password_required_characters")
+                        .HasDefaultValueSql("ARRAY['uppercase','lowercase','digit','special']::text[]");
+
+                    b.Property<bool>("RequireInitialPasswordChange").ValueGeneratedOnAdd()
+                        .HasColumnType("boolean").HasDefaultValue(true).HasColumnName("require_initial_password_change");
+
                     b.Property<int?>("TopId")
                         .HasColumnType("integer")
                         .HasColumnName("top_id");
@@ -499,6 +509,9 @@ namespace AuthCenter.Migrations
                     b.Property<string>("Password")
                         .HasColumnType("text")
                         .HasColumnName("password");
+
+                    b.Property<bool>("PasswordIsInitial").ValueGeneratedOnAdd()
+                        .HasColumnType("boolean").HasDefaultValue(false).HasColumnName("password_is_initial");
 
                     b.Property<string>("Phone")
                         .HasColumnType("text")

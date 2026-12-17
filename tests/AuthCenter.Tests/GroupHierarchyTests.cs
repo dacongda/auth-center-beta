@@ -179,6 +179,26 @@ public sealed class GroupHierarchyTests
         }
     }
 
+    [Fact]
+    public void Password_policy_settings_are_only_applied_to_organization_roots()
+    {
+        var root = Node(10, "org");
+        var child = Node(20, "team", 10);
+        Group[] groups = [root, child];
+
+        Assert.Null(GroupHierarchy.Apply(groups, root,
+            new Group { Name = root.Name, PasswordMinLength = 24, RequireInitialPasswordChange = false }));
+        Assert.Equal(24, root.PasswordMinLength);
+        Assert.False(root.RequireInitialPasswordChange);
+
+        Assert.Null(GroupHierarchy.Apply(groups, child,
+            new Group { Name = child.Name, ParentId = root.Id, PasswordMinLength = 32, RequireInitialPasswordChange = false }));
+        Assert.Equal(8, child.PasswordMinLength);
+        Assert.True(child.RequireInitialPasswordChange);
+        Assert.Equal(24, root.PasswordMinLength);
+        Assert.False(root.RequireInitialPasswordChange);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

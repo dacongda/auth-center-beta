@@ -4,7 +4,7 @@ import { LOGIN_PATH } from '@/constants';
 import { t } from '@/locales';
 import { publicRouteNames } from '@/router/routes';
 import { useAccessStore } from '@/stores/access';
-import { resolveLoginRedirect, useAuthStore } from '@/stores/auth';
+import { resolveLoginLocation, resolveLoginRedirect, useAuthStore } from '@/stores/auth';
 import { usePreferencesStore } from '@/stores/preferences';
 import { useUserStore } from '@/stores/user';
 import { stopProgress, startProgress } from '@/composables/use-progress';
@@ -62,13 +62,14 @@ export function setupRouterGuard(router: Router): void {
 
     // 刷新页面后恢复用户信息
     if (!userStore.userInfo) {
+      const login = resolveLoginLocation();
       try {
         await authStore.fetchUserInfo();
       } catch {
         accessStore.reset();
         userStore.reset();
         return {
-          path: LOGIN_PATH,
+          ...login,
           query: { redirect: encodeURIComponent(to.fullPath) },
           replace: true,
         };

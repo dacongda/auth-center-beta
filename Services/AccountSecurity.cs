@@ -4,7 +4,6 @@ using AuthCenter.ViewModels.Request;
 using Microsoft.EntityFrameworkCore;
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
-using System.Text;
 
 namespace AuthCenter.Services;
 
@@ -21,10 +20,10 @@ public static class AccountSecurity
         caller.Identity?.IsAuthenticated == true
         && (caller.IsInRole("admin") || string.Equals(caller.Identity.Name, userId, StringComparison.Ordinal));
 
-    public static string HashPassword(string password)
+    public static string HashPassword(string password, int minimumLength = PasswordPolicy.DefaultMinLength, User? currentUser = null,
+        string[]? requiredCharacters = null)
     {
-        if (string.IsNullOrWhiteSpace(password) || Encoding.UTF8.GetByteCount(password) > 72)
-            throw new ValidationException("密码不能为空且不能超过72个UTF-8字节");
+        PasswordPolicy.Validate(password, minimumLength, currentUser, requiredCharacters);
         // Import/API input is always plaintext, even when it happens to look like a BCrypt hash.
         return BCrypt.Net.BCrypt.HashPassword(password);
     }
@@ -62,11 +61,12 @@ public static class AccountSecurity
         return EffectiveRoles(user, groups.SelectMany(g => g.DefaultRoles));
     }
 
-    public static User Create(CreateUserRequest request) => new()
+    public static User Create(CreateUserRequest request, int minimumLength = PasswordPolicy.DefaultMinLength, string[]? requiredCharacters = null) => new()
     {
         Id = request.Id,
         Name = request.Name,
-        Password = HashPassword(request.Password),
+        Password = HashPassword(request.Password, minimumLength, requiredCharacters: requiredCharacters),
+        PasswordIsInitial = true,
         Roles = BusinessRoles(request.Roles),
         IsAdmin = request.IsAdmin,
         IsForbidden = request.IsForbidden,
@@ -78,13 +78,15 @@ public static class AccountSecurity
     };
 
     /// <returns>Whether authorization/credential state changed and all existing sessions must be revoked.</returns>
-    public static bool ApplyUpdate(User target, UpdateUserRequest request, ClaimsPrincipal caller)
+    public static bool ApplyUpdate(User target, UpdateUserRequest request, ClaimsPrincipal caller,
+        int minimumLength = PasswordPolicy.DefaultMinLength, string[]? requiredCharacters = null)
     {
         if (!CanUpdate(caller, target.Id) || !string.Equals(request.Id, target.Id, StringComparison.Ordinal))
             throw new UnauthorizedAccessException("无权修改");
         if (string.IsNullOrWhiteSpace(request.Name)) throw new ValidationException("用户名不能为空");
         if (!string.IsNullOrEmpty(request.NewPassword) && !caller.IsInRole("admin"))
             throw new UnauthorizedAccessException("只有管理员可以重设密码");
+        var passwordHash = string.IsNullOrEmpty(request.NewPassword) ? null : HashPassword(request.NewPassword, minimumLength, target, requiredCharacters);
 
         // Self-service callers may change ONLY their display name through this endpoint.
         target.Name = request.Name;
@@ -92,9 +94,10 @@ public static class AccountSecurity
         if (!caller.IsInRole("admin")) return false;
 
         var securityChanged = false;
-        if (!string.IsNullOrEmpty(request.NewPassword))
+        if (passwordHash is not null)
         {
-            target.Password = HashPassword(request.NewPassword);
+            target.Password = passwordHash;
+            target.PasswordIsInitial = true;
             securityChanged = true;
         }
         if (request.Roles is not null)

@@ -75,31 +75,11 @@ function methodLabel(method: string): string {
 
 function goLogin() {
   if (verifying.value) return;
-  const groupName = authStore.paramsCache?.groupName || 'built-in';
-  const type = authStore.paramsCache?.type;
-  // 只恢复原登录页的查询参数，不回填登录表单、验证码或第三方断言。
-  const query = { ...authStore.oAuthParmsCache };
-  const client = query.client_id;
-  if ((type === 'saml' || type === 'cas') && typeof client === 'string' && client) {
-    // 提交时已将路径中的群组后缀拆掉。OAuth 则必须原样保留 client_id。
-    const clientId = groupName === 'built-in' ? client : `${client}-${groupName}`;
-    delete query.client_id;
-    void router.replace({
-      name: type === 'saml' ? 'SamlLogin' : 'CasLogin',
-      params: { clientId },
-      query,
-    });
-    return;
-  }
-  void router.replace({ name: 'LoginGroup', params: { groupName }, query });
+  void router.replace(authStore.mfaLoginLocation ?? { name: 'Login' });
 }
 
 // 包括浏览器后退；不重置已登录用户、协议授权确认回调或应用信息。
-onBeforeUnmount(() => {
-  authStore.paramsCache = null;
-  authStore.oAuthParmsCache = null;
-  authStore.mfaVerifyRequest = null;
-});
+onBeforeUnmount(authStore.clearMfa);
 
 /** 只清空输入；旧渠道的发码记录在本次 MFA 挑战内仍然有效。 */
 function switchMethod(method: string) {

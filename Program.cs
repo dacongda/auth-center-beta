@@ -79,7 +79,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = 429;
-    options.AddPolicy("login", httpContext =>
+    static RateLimitPartition<string> BySource(HttpContext httpContext)
     {
         // A caller can discard its session cookie; partition on the trusted, processed source address instead.
         var source = httpContext.Connection.RemoteIpAddress?.MapToIPv6().ToString() ?? "unknown";
@@ -90,7 +90,9 @@ builder.Services.AddRateLimiter(options =>
                 PermitLimit = 5,
                 Window = TimeSpan.FromMinutes(1)
             });
-    });
+    }
+    options.AddPolicy("login", BySource);
+    options.AddPolicy("passwordChange", BySource);
 
     options.AddPolicy("userVerify", httpContext =>
     {

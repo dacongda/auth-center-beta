@@ -1,7 +1,8 @@
 import type { LoginParams, LoginResult } from '@/api/auth';
 import type { LoginContext } from '@/api/group';
-import type { ApplicationDetail } from '@/types/models';
+import type { ApplicationDetail, PasswordPolicySettings } from '@/types/models';
 import type { UserInfo } from '@/types/user';
+import type { RouteLocationRaw } from 'vue-router';
 
 import { ref, watch } from 'vue';
 
@@ -14,7 +15,6 @@ import {
   getUserInfoApi,
   loginApi,
 } from '@/api';
-import { LOGIN_PATH } from '@/constants';
 import { t } from '@/locales';
 import { createPostFormAndSubmit } from '@/utils/form-post';
 import { getRouter } from '@/utils/router';
@@ -28,12 +28,35 @@ import { useUserStore } from './user';
 
 type Params = Record<string, any>;
 
+interface LoginOptions {
+  onSuccess?: () => Promise<void> | void;
+  protocolRouteClientId?: string;
+  defaultLoginRoute?: boolean;
+}
+
+interface InitialPasswordChange extends PasswordPolicySettings {
+  id: string;
+  loginLocation: RouteLocationRaw;
+}
+
 /** 第三方登录回跳后需要恢复的上下文 */
 export type CallbackState = Record<string, any>;
 
 function stopSignIn(message: string): never {
   toast.error(message);
   throw new Error(message);
+}
+
+/** 清理会话前确定登录入口。协议注销可显式指定组织；默认组织沿用普通登录页。 */
+export function resolveLoginLocation(explicitGroup?: unknown) {
+  const sessionGroup = useAccessStore().loginGroupName;
+  for (const value of [explicitGroup, sessionGroup === 'built-in' ? null : sessionGroup]) {
+    const groupName = typeof value === 'string' ? value.trim() : '';
+    if (groupName && groupName !== '.' && groupName !== '..' && !/[\\/\u0000-\u001f\u007f]/.test(groupName)) {
+      return { name: 'LoginGroup', params: { groupName } };
+    }
+  }
+  return { name: 'Login' };
 }
 
 /** 只恢复主布局下的业务页。兼容守卫编码过的 fullPath 和已解码的站内路径。 */
@@ -57,6 +80,19 @@ export function resolveLoginRedirect(raw: unknown): string {
   }
 }
 
+/** 回到选定的组织和原协议请求，不重新使用登录表单、MFA 或第三方回调凭据。 */
+function resolveLoginRetryLocation(params: LoginParams, oAuthParams: Params, options: LoginOptions): RouteLocationRaw {
+  const { groupName = 'built-in', type } = params;
+  const query = { ...oAuthParams };
+  if ((type === 'saml' || type === 'cas') && typeof query.client_id === 'string' && query.client_id) {
+    const clientId = options.protocolRouteClientId || `${query.client_id}-${groupName}`;
+    delete query.client_id;
+    return { name: type === 'saml' ? 'SamlLogin' : 'CasLogin', params: { clientId }, query };
+  }
+  if (options.defaultLoginRoute) return { name: 'Login', query };
+  return { name: 'LoginGroup', params: { groupName }, query };
+}
+
 /**
  * 认证核心 store：登录（密码/验证码/通行密钥/第三方）、MFA 二次验证、
  * OAuth2/SAML/CAS 重定向、退出登录、拉取当前用户。
@@ -72,6 +108,9 @@ export const useAuthStore = defineStore('auth', () => {
   /** MFA 二次提交时复用的登录参数 */
   const paramsCache = ref<LoginParams | null>(null);
   const oAuthParmsCache = ref<Params | null>(null);
+  const mfaLoginLocation = ref<RouteLocationRaw | null>(null);
+  /** 只在内存中保存，不写入 callbackState、浏览器存储或路由。 */
+  const initialPasswordChange = ref<InitialPasswordChange | null>(null);
   /** 授权确认页的「同意 / 拒绝」回调 */
   const confirmCallback = ref<((success: boolean) => void) | null>(null);
 
@@ -170,16 +209,23 @@ export const useAuthStore = defineStore('auth', () => {
     redirectWithParams(oAuthParams.service, new URLSearchParams({ ticket: result.st ?? '' }));
   }
 
+  function clearMfa() {
+    paramsCache.value = null;
+    oAuthParmsCache.value = null;
+    mfaVerifyRequest.value = null;
+    mfaLoginLocation.value = null;
+  }
+
   /**
    * 登录主流程。
    * @param params 登录参数（type: login | bind | oauth | saml | cas）
    * @param oAuthParams 第三方/授权场景的 query 参数
-   * @param onSuccess 登录成功后的自定义跳转
+   * @param options 登录成功回调和原协议入口信息
    */
   async function authLogin(
     params: LoginParams,
     oAuthParams: Params = {},
-    onSuccess?: () => Promise<void> | void,
+    options: LoginOptions = {},
   ): Promise<LoginResult | null> {
     const accessStore = useAccessStore();
     const application = loginApplication.value;
@@ -212,11 +258,28 @@ export const useAuthStore = defineStore('auth', () => {
         stopSignIn(t('auth.callbackPage.signInFailed'));
       }
       if (result.requireMfa) {
+        mfaLoginLocation.value ??= resolveLoginRetryLocation(params, oAuthParams, options);
         oAuthParmsCache.value = oAuthParams;
         params.isMfaVerify = true;
         params.captchaId = result.mfaVerifyId;
         paramsCache.value = params;
         mfaVerifyRequest.value = result;
+        return result;
+      }
+
+      if (result.requirePasswordChange) {
+        if (typeof result.passwordChangeId !== 'string' || !result.passwordChangeId.trim()) {
+          stopSignIn(t('auth.callbackPage.signInFailed'));
+        }
+        initialPasswordChange.value = {
+          id: result.passwordChangeId,
+          passwordMinLength: result.passwordMinLength,
+          passwordRequiredCharacters: result.passwordRequiredCharacters,
+          loginLocation: (params.isMfaVerify ? mfaLoginLocation.value : null)
+            ?? resolveLoginRetryLocation(params, oAuthParams, options),
+        };
+        await getRouter().replace({ name: 'ChangeInitialPassword' });
+        clearMfa();
         return result;
       }
 
@@ -228,15 +291,15 @@ export const useAuthStore = defineStore('auth', () => {
       }
 
       if (result.accessToken) {
-        accessStore.setAccessToken(result.accessToken);
+        accessStore.setAccessToken(result.accessToken, params.groupName);
 
         const userInfo = await fetchUserInfo(params.type === 'oauth' ? application : undefined);
         loginUserInfo.value = userInfo;
         accessStore.setAccessCodes([]);
 
         if (params.type === 'login') {
-          if (onSuccess) {
-            await onSuccess();
+          if (options.onSuccess) {
+            await options.onSuccess();
           } else {
             await getRouter().replace(resolveLoginRedirect(oAuthParams.redirect));
           }
@@ -262,9 +325,7 @@ export const useAuthStore = defineStore('auth', () => {
       }
 
       // 等用户信息加载和站内导航完成后再清理，避免验证页提前显示「已失效」。
-      paramsCache.value = null;
-      oAuthParmsCache.value = null;
-      mfaVerifyRequest.value = null;
+      clearMfa();
       return result;
     } finally {
       loginLoading.value = false;
@@ -281,32 +342,14 @@ export const useAuthStore = defineStore('auth', () => {
     return userInfo;
   }
 
-  /** 清本地登录态并回登录页（可带 redirect） */
-  async function clearSessionAndGoLogin(redirect: boolean): Promise<void> {
-    const accessStore = useAccessStore();
-    const userStore = useUserStore();
-    accessStore.reset();
-    userStore.reset();
-    reset();
-
-    const router = getRouter();
-    const current = router.currentRoute.value.fullPath;
-    await router.replace({
-      path: LOGIN_PATH,
-      query:
-        redirect && current !== LOGIN_PATH
-          ? { redirect: encodeURIComponent(current) }
-          : {},
-    });
+  function logoutQuery(redirect: boolean) {
+    const current = getRouter().currentRoute.value;
+    return redirect && !current.meta.ignoreAccess ? { redirect: encodeURIComponent(current.fullPath) } : {};
   }
 
   /** 菜单与协议入口复用同一注销页，失败时保留明确的服务端注销结果。 */
   async function logout(redirect = true): Promise<void> {
-    const router = getRouter();
-    await router.replace({
-      name: 'Logout',
-      query: redirect ? { redirect: encodeURIComponent(router.currentRoute.value.fullPath) } : {},
-    });
+    await getRouter().replace({ name: 'Logout', query: logoutQuery(redirect) });
   }
 
   /**
@@ -316,7 +359,11 @@ export const useAuthStore = defineStore('auth', () => {
    * 此时再调 logout 接口只会拿到「注销失败」并弹一个误导性的红色提示。
    */
   async function logoutLocal(redirect = false): Promise<void> {
-    await clearSessionAndGoLogin(redirect);
+    const login = resolveLoginLocation();
+    useAccessStore().reset();
+    useUserStore().reset();
+    reset();
+    await getRouter().replace({ ...login, query: logoutQuery(redirect) });
   }
 
   /** 第三方登录：跳转到外部 IdP */
@@ -369,9 +416,8 @@ export const useAuthStore = defineStore('auth', () => {
     applicationRequest++;
     loginApplication.value = null;
     loginUserInfo.value = null;
-    mfaVerifyRequest.value = null;
-    paramsCache.value = null;
-    oAuthParmsCache.value = null;
+    clearMfa();
+    initialPasswordChange.value = null;
     confirmCallback.value = null;
     callbackState.value = {};
   }
@@ -379,14 +425,17 @@ export const useAuthStore = defineStore('auth', () => {
   return {
     authLogin,
     callbackState,
+    clearMfa,
     confirmCallback,
     fetchUserInfo,
+    initialPasswordChange,
     loadGroupApplication,
     loginApplication,
     loginLoading,
     loginUserInfo,
     logout,
     logoutLocal,
+    mfaLoginLocation,
     mfaVerifyRequest,
     oAuthParmsCache,
     paramsCache,

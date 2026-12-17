@@ -24,6 +24,7 @@ import { useZodForm } from '@/composables/use-zod-form';
 import { t } from '@/locales';
 import { useAuthStore } from '@/stores/auth';
 import { useAuthFormStyles } from '@/login-config';
+import { passwordPolicyRule, passwordPolicySchema } from '@/utils/password-policy';
 
 defineOptions({ name: 'Register' });
 
@@ -76,6 +77,7 @@ const emailProvider = computed(() => findRegisterProvider(['Email']));
 const smsProvider = computed(() => findRegisterProvider(['Phone', 'SMS']));
 
 const { buttonStyle, config, inputStyle } = useAuthFormStyles(() => props.config ?? undefined);
+const passwordRule = passwordPolicyRule(() => group.value);
 
 const schema = () =>
   z
@@ -84,7 +86,7 @@ const schema = () =>
       email: z.string().min(1, t('auth.emailTip')).email(t('validation.email')),
       id: z.string().min(1, t('auth.usernameTip')),
       name: z.string().min(1, t('auth.registerPage.nameRequired')),
-      password: z.string().min(1, t('auth.passwordTip')),
+      password: passwordPolicySchema(group.value),
       phone: z.string().min(1, t('auth.phoneTip')),
     })
     .refine((data) => data.password === data.confirmPassword, {
@@ -275,7 +277,7 @@ onMounted(async () => {
     </NResult>
 
     <template v-else>
-      <NForm class="register__form" label-placement="top" @submit.prevent @keyup.enter="handleSubmit">
+      <NForm :model="form.model" class="register__form" label-placement="top" @submit.prevent @keyup.enter="handleSubmit">
         <NFormItem
           :feedback="form.feedback('id')"
           :show-label="false"
@@ -308,6 +310,8 @@ onMounted(async () => {
           :feedback="form.feedback('password')"
           :show-label="false"
           :validation-status="form.status('password')"
+          path="password"
+          :rule="passwordRule"
         >
           <NInput
             v-model:value="form.model.password"

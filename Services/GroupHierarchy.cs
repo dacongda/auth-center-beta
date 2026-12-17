@@ -62,6 +62,9 @@ public static class GroupHierarchy
         if (IsBuiltIn(target) && (name != target.Name || input.ParentId != 0)) return "内置群组不能改名或移动";
         if (!IsBuiltIn(target) && name == ManagementScope.BuiltInName) return "不能使用内置群组名";
         if (groups.Any(g => g.Id != target.Id && g.Name == name)) return "群组名已存在";
+        var passwordCategories = PasswordPolicy.DefaultRequiredCharacters();
+        if (input.ParentId == 0 && (input.PasswordRequiredCharacters is null
+            || input.PasswordRequiredCharacters.Except(passwordCategories).Any())) return "无效的密码字符要求";
 
         var byId = groups.ToDictionary(g => g.Id);
         var ancestors = new Stack<string>();
@@ -83,6 +86,12 @@ public static class GroupHierarchy
         target.DefaultRoles = AccountSecurity.BusinessRoles(input.DefaultRoles);
         target.DisableSignup = input.DisableSignup;
         target.AllowBulkSshKeys = input.AllowBulkSshKeys;
+        if (input.ParentId == 0)
+        {
+            target.RequireInitialPasswordChange = input.RequireInitialPasswordChange;
+            target.PasswordMinLength = input.PasswordMinLength;
+            target.PasswordRequiredCharacters = passwordCategories.Intersect(input.PasswordRequiredCharacters).ToArray();
+        }
         target.DefaultApplicationId = input.DefaultApplicationId;
         target.ParentId = input.ParentId;
         target.TopId = topId;

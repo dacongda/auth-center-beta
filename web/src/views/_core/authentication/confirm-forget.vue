@@ -1,4 +1,6 @@
 <script lang="ts" setup>
+import type { PasswordPolicySettings } from '@/types/models';
+
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
@@ -17,6 +19,7 @@ import { useZodForm } from '@/composables/use-zod-form';
 import { t } from '@/locales';
 import { useAuthStore } from '@/stores/auth';
 import { useAuthFormStyles } from '@/login-config';
+import { passwordPolicyRule, passwordPolicySchema } from '@/utils/password-policy';
 
 defineOptions({ name: 'ConfirmForgetPassword' });
 
@@ -30,6 +33,9 @@ const router = useRouter();
 const message = useMessage();
 
 const groupName = ref((route.params.groupName as string) || 'built-in');
+const policy = ref<PasswordPolicySettings | null>(null);
+const passwordRule = passwordPolicyRule(() => policy.value);
+const loadingPolicy = ref(true);
 const loading = ref(false);
 
 const token = computed(() => {
@@ -43,10 +49,7 @@ const schema = () =>
   z
     .object({
       confirmPassword: z.string().min(1, t('auth.passwordTip')),
-      // 后端 ResetPassword 强制「至少 8 字符且不超过 72 字节」，前端提前拦掉
-      password: z.string().min(8, t('auth.confirmPage.passwordMinLength'))
-        .refine((value) => value.trim().length > 0, t('auth.passwordTip'))
-        .refine((value) => new TextEncoder().encode(value).length <= 72, t('validation.passwordMaxBytes')),
+      password: passwordPolicySchema(policy.value),
     })
     .refine((data) => data.password === data.confirmPassword, {
       message: t('auth.passwordAgainTip'),
@@ -55,26 +58,12 @@ const schema = () =>
 
 const form = useZodForm(schema, { confirmPassword: '', password: '' });
 
-/** 沿用五项实时提示，不将字符种类作为额外的提交限制。 */
-const passwordStrength = computed(() => {
-  const password = form.model.password;
-  if (!password) return undefined;
-  const score = [
-    password.length >= 8,
-    /[a-z]/.test(password),
-    /[A-Z]/.test(password),
-    /\d/.test(password),
-    /[^a-zA-Z0-9]/.test(password),
-  ].filter(Boolean).length;
-  return t('validation.passwordStrength', { score });
-});
-
 function goLogin() {
   void router.push({ name: 'LoginGroup', params: { groupName: groupName.value } });
 }
 
 async function handleSubmit() {
-  if (loading.value) return;
+  if (loading.value || loadingPolicy.value) return;
   if (!form.validate()) return;
   if (!token.value) {
     message.error(t('auth.confirmPage.invalidToken'));
@@ -101,8 +90,11 @@ onMounted(async () => {
   try {
     const group = await authStore.loadGroupApplication(groupName.value);
     if (group?.name) groupName.value = group.name;
+    policy.value = group;
   } catch {
     // 品牌信息非关键
+  } finally {
+    loadingPolicy.value = false;
   }
 });
 </script>
@@ -126,14 +118,17 @@ onMounted(async () => {
     </NResult>
 
     <template v-else>
-      <NForm class="confirm-forget__form" label-placement="top" @submit.prevent @keyup.enter="handleSubmit">
+      <NForm :model="form.model" class="confirm-forget__form" label-placement="top" @submit.prevent @keyup.enter="handleSubmit">
         <NFormItem
-          :feedback="form.feedback('password') ?? passwordStrength"
+          :feedback="form.feedback('password')"
           :show-label="false"
           :validation-status="form.status('password')"
+          path="password"
+          :rule="passwordRule"
         >
           <NInput
             v-model:value="form.model.password"
+            :disabled="loadingPolicy"
             :placeholder="t('auth.password')"
             :size="'large'"
             :style="inputStyle"
@@ -160,6 +155,7 @@ onMounted(async () => {
         </NFormItem>
 
         <NButton
+          :disabled="loadingPolicy"
           :loading="loading"
           :style="buttonStyle"
           block

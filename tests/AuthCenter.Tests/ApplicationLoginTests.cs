@@ -1,4 +1,6 @@
 using AuthCenter.Controllers;
+using AuthCenter.Models;
+using AuthCenter.Services;
 using AuthCenter.ViewModels.Request;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -20,7 +22,7 @@ public sealed class ApplicationLoginTests
 
     private static LoginUser Password(string type) => new()
     {
-        GroupName = "built-in", Name = "admin", Password = "fixture-only", LoginMethod = "Password", Type = type
+        GroupName = "built-in", Name = "admin", Password = "Fixture-only-42", LoginMethod = "Password", Type = type
     };
 
     [OrganizationDatabaseTests.PostgresFact]
@@ -32,7 +34,8 @@ public sealed class ApplicationLoginTests
         app.ProviderItems.Clear();
         app.GroupRoleRules = [new() { GroupId = app.GroupIds.Single(), Roles = ["staff"] }];
         var user = await db.User.SingleAsync();
-        user.Password = BCrypt.Net.BCrypt.HashPassword("fixture-only", 4);
+        user.Password = BCrypt.Net.BCrypt.HashPassword("Fixture-only-42", 4);
+        user.PasswordIsInitial = false;
         await db.SaveChangesAsync();
 
         var cache = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
@@ -79,7 +82,9 @@ public sealed class ApplicationLoginTests
         app.ProviderItems.Clear();
         app.RedirectUrls = [Callback];
         app.GroupRoleRules = [new() { GroupId = group.Id, Roles = ["staff"] }];
-        (await db.User.SingleAsync()).Password = BCrypt.Net.BCrypt.HashPassword("fixture-only", 4);
+        var user = await db.User.SingleAsync();
+        user.Password = BCrypt.Net.BCrypt.HashPassword("Fixture-only-42", 4);
+        user.PasswordIsInitial = false;
         await db.SaveChangesAsync();
 
         var config = new ConfigurationBuilder().Build();
@@ -117,5 +122,77 @@ public sealed class ApplicationLoginTests
         await db.SaveChangesAsync();
         fake.Set(ticketKey, ticketData);
         Assert.Equal("yes\nadmin\n", await cas.CasValidate(group.Name, app.ClientId!));
+    });
+
+    [OrganizationDatabaseTests.PostgresFact]
+    public Task Initial_password_change_uses_the_root_policy_and_requires_a_fresh_login() =>
+        OrganizationDatabaseTests.InSchema(async db =>
+    {
+        db.Database.Migrate();
+        const string initialPassword = "Fixture-initial-password-42";
+        const string newPassword = "fixture-personal-password";
+        var app = await db.Application.SingleAsync();
+        app.ProviderItems.Clear();
+        var root = await db.PhysicalGroups.SingleAsync();
+        root.PasswordMinLength = 24;
+        root.PasswordRequiredCharacters = ["lowercase"];
+        var child = new Group { Id = 42, Name = "department", ParentId = root.Id, TopId = root.Id };
+        var member = new User { Id = "member", Name = "Member", GroupId = child.Id, PasswordIsInitial = true,
+            Password = BCrypt.Net.BCrypt.HashPassword(initialPassword, 4) };
+        db.Group.Add(child);
+        db.User.Add(member);
+        await db.SaveChangesAsync();
+        Assert.Equal(24, await PasswordPolicy.MinimumLengthAsync(db, child.Id));
+
+        var config = new ConfigurationBuilder().Build();
+        var cache = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
+        var (redis, fake) = ProtocolTests.FakeDatabase();
+        AuthController Controller(string sessionKey)
+        {
+            var context = new DefaultHttpContext();
+            context.Session = new DistributedSession(cache, sessionKey, TimeSpan.FromMinutes(10),
+                TimeSpan.FromSeconds(10), () => true, NullLoggerFactory.Instance, true);
+            return new(null!, cache, db, config, redis, null!, null!) { ControllerContext = new() { HttpContext = context } };
+        }
+        LoginUser Login(string password) => new()
+        {
+            GroupName = root.Name, Name = member.Id, Password = password, LoginMethod = "Password", Type = "login"
+        };
+
+        var auth = Controller("password-change-browser");
+        var response = await auth.Login(Login(initialPassword));
+        Assert.Equal(0, response.code);
+        var challenge = JsonSerializer.SerializeToElement(response.data, JsonSerializerOptions.Web);
+        Assert.True(challenge.GetProperty("requirePasswordChange").GetBoolean());
+        Assert.Equal(24, challenge.GetProperty("passwordMinLength").GetInt32());
+        Assert.Equal("lowercase", challenge.GetProperty("passwordRequiredCharacters")[0].GetString());
+        Assert.False(challenge.TryGetProperty("accessToken", out _));
+        Assert.False(await db.UserSessions.AnyAsync());
+        var id = challenge.GetProperty("passwordChangeId").GetString()!;
+        Assert.False(string.IsNullOrWhiteSpace(id));
+        var key = $"Login:PasswordChange:{id}";
+        fake.Set(key, Assert.IsType<string>(await cache.GetStringAsync(key)));
+        ChangeInitialPasswordRequest Change(string password) => new() { PasswordChangeId = id, NewPassword = password };
+        Assert.NotEqual(0, (await Controller("unrelated-browser").ChangeInitialPassword(Change(newPassword))).code);
+        Assert.NotEqual(0, (await auth.ChangeInitialPassword(Change("Short-strong-pass-42"))).code);
+        Assert.NotEqual(0, (await auth.ChangeInitialPassword(Change(initialPassword))).code);
+        Assert.Empty(fake.Scripts); // Binding and password validation do not consume a usable challenge.
+
+        var changed = await auth.ChangeInitialPassword(Change(newPassword));
+        Assert.Equal(0, changed.code);
+        Assert.False(await db.UserSessions.AnyAsync());
+        Assert.NotEqual(0, (await auth.ChangeInitialPassword(Change(newPassword))).code);
+        var updated = await db.User.AsNoTracking().SingleAsync(u => u.Id == member.Id);
+        Assert.NotEqual(member.SecurityStamp, updated.SecurityStamp);
+        Assert.False(updated.PasswordIsInitial);
+        Assert.True(updated.VerifyPassword(newPassword));
+        Assert.False(updated.VerifyPassword(initialPassword));
+
+        var fresh = await auth.Login(Login(newPassword));
+        Assert.Equal(0, fresh.code);
+        var result = JsonSerializer.SerializeToElement(fresh.data, JsonSerializerOptions.Web);
+        Assert.False(string.IsNullOrWhiteSpace(result.GetProperty("accessToken").GetString()));
+        Assert.False(result.TryGetProperty("passwordChangeId", out _));
+        Assert.Equal(member.Id, (await db.UserSessions.SingleAsync()).UserId);
     });
 }
