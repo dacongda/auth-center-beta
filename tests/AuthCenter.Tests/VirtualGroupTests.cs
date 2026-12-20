@@ -44,7 +44,7 @@ public class VirtualGroupTests
     {
         const string previous = "20261215000000_ApplicationGroupRoleRules";
         const string current = "20261216000000_VirtualGroups";
-        const string latest = "20261217000200_GroupPasswordCharacterRules";
+        var latest = db.Database.GetMigrations().Last();
         var users = await Seed(db);
         var controller = new VirtualGroupController(db) { ControllerContext = ConsoleFor(users["admin"]) };
         // A virtual and physical group can share a name. Only the physical group survives rollback.

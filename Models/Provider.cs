@@ -23,6 +23,12 @@ namespace AuthCenter.Models
         [Required]
         public required string SubType { get; set; }
         public string? FaviconUrl { get; set; }
+        [System.Xml.Serialization.XmlIgnore, System.Text.Json.Serialization.JsonIgnore, Newtonsoft.Json.JsonIgnore]
+        public Guid? PaymentInstance { get; set; }
+        [System.Xml.Serialization.XmlIgnore, System.Text.Json.Serialization.JsonIgnore, Newtonsoft.Json.JsonIgnore]
+        public string? PaymentSettings { get; set; }
+        [System.Xml.Serialization.XmlIgnore, System.Text.Json.Serialization.JsonIgnore, Newtonsoft.Json.JsonIgnore]
+        public string? PaymentMerchant { get; set; }
         /**
          * ClientId for OAuth Username for Email
          */

@@ -291,7 +291,7 @@ onMounted(() => {
     </NSplit>
 
     <NDropdown
-      v-if="userStore.isPlatformAdmin"
+      v-if="userStore.isAdmin"
       :options="dropdownOptions"
       :show="dropdownVisible"
       :x="dropdownX"

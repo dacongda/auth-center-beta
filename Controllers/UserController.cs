@@ -623,8 +623,15 @@ namespace AuthCenter.Controllers
                 })];
             }
 
+            // A menu hint only. Never contact the optional process on the login path.
+            bool? paymentEnabled = null;
+            if (Scope.IsPlatform && PaymentModule.Endpoint(_configuration) != null)
+            {
+                if (PaymentModule.Latest(_authCenterDbContext).Select(c => c.Enabled).FirstOrDefault()) paymentEnabled = true;
+            }
             return JSONResult.ResponseOk(new
             {
+                paymentEnabled,
                 realName = user.Name,
                 roles = Scope.ConsoleRoles,
                 managementGroupId = Scope.ManagementGroupId,

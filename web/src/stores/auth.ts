@@ -16,6 +16,7 @@ import {
   loginApi,
 } from '@/api';
 import { t } from '@/locales';
+import { isPaymentPath } from '@/router/routes';
 import { createPostFormAndSubmit } from '@/utils/form-post';
 import { getRouter } from '@/utils/router';
 import { getStorage, setStorage } from '@/utils/storage';
@@ -72,6 +73,8 @@ export function resolveLoginRedirect(raw: unknown): string {
     if (decodeURIComponent(path).split('/').some((part) => part === '.' || part === '..')) return home;
 
     const route = getRouter().resolve(target);
+    // 尚未动态注册的固定站内入口仍须经过守卫，不接受任意未知路径。
+    if (route.name === 'NotFound' && isPaymentPath(route.path)) return route.fullPath;
     if (route.matched[0]?.name !== 'Root' || route.name === 'Root'
       || route.name === 'Forbidden' || route.meta.ignoreAccess) return home;
     return route.fullPath;

@@ -15,6 +15,7 @@ import {
 } from '@/api';
 import AppIcon from '@/components/AppIcon.vue';
 import AppPage from '@/components/AppPage.vue';
+import { useMenu } from '@/composables/use-menu';
 import { t } from '@/locales';
 import { usePreferencesStore } from '@/stores/preferences';
 import { useUserStore } from '@/stores/user';
@@ -27,6 +28,7 @@ import { businessRoles, getFlatGroupTree } from '@/utils/group';
  */
 const router = useRouter();
 const userStore = useUserStore();
+const { menus } = useMenu();
 const preferences = usePreferencesStore();
 
 const loading = ref(true);
@@ -175,6 +177,11 @@ const quickLinks = computed(() => {
   }
   if (userStore.isPlatformAdmin) {
     links.push({ icon: 'provider', label: t('menu.providers'), to: '/auth-safe/provider' });
+  }
+  for (const menu of menus.value) {
+    if (menu.path === '/system/features' || menu.path === '/payment') {
+      links.push({ icon: menu.icon!, label: menu.label, to: menu.path });
+    }
   }
   return links;
 });

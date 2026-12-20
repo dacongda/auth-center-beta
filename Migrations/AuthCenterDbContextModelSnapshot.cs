@@ -22,6 +22,143 @@ namespace AuthCenter.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("AuthCenter.Models.PaymentBinding", b =>
+                {
+                    b.Property<int>("ProviderId").HasColumnType("integer").HasColumnName("provider_id");
+                    b.Property<int>("ApplicationId").HasColumnType("integer").HasColumnName("application_id");
+                    b.Property<Guid>("CallbackId").HasColumnType("uuid").HasColumnName("callback_id");
+                    b.Property<DateTime?>("DisabledAt").HasColumnType("timestamp with time zone").HasColumnName("disabled_at");
+                    b.Property<bool>("IsActive").HasColumnType("boolean").HasColumnName("is_active");
+                    b.HasKey("ProviderId").HasName("pk_payment_bindings");
+                    b.HasIndex("CallbackId").IsUnique().HasDatabaseName("ix_payment_bindings_callback_id");
+                    b.HasIndex("ApplicationId").HasDatabaseName("ix_payment_bindings_application_id");
+                    b.ToTable("payment_bindings", (string)null);
+                });
+
+            modelBuilder.Entity("AuthCenter.Models.PaymentTicket", b =>
+                {
+                    b.Property<string>("TicketHash").HasMaxLength(128).HasColumnType("character varying(128)").HasColumnName("ticket_hash");
+                    b.Property<int>("ApplicationId").HasColumnType("integer").HasColumnName("application_id");
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone").HasColumnName("created_at");
+                    b.Property<DateTime>("ExpiresAt").HasColumnType("timestamp with time zone").HasColumnName("expires_at");
+                    b.Property<string>("OrderNo").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)").HasColumnName("order_no");
+                    b.HasKey("TicketHash").HasName("pk_payment_tickets");
+                    b.HasIndex("OrderNo").HasDatabaseName("ix_payment_tickets_order_no");
+                    b.ToTable("payment_tickets", (string)null);
+                });
+
+            modelBuilder.Entity("AuthCenter.Models.PaymentEvent", b =>
+                {
+                    b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint").HasColumnName("id");
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+                    b.Property<int?>("ProviderId").HasColumnType("integer").HasColumnName("provider_id");
+                    b.Property<int>("ApplicationId").HasColumnType("integer").HasColumnName("application_id");
+                    b.Property<string>("Channel").IsRequired().HasColumnType("text").HasColumnName("channel");
+                    b.Property<string>("Merchant").IsRequired().HasColumnType("text").HasColumnName("merchant");
+                    b.Property<string>("EventId").IsRequired().HasColumnType("text").HasColumnName("event_id");
+                    b.Property<string>("EventType").IsRequired().HasColumnType("text").HasColumnName("event_type");
+                    b.Property<string>("TransactionId").IsRequired().HasColumnType("text").HasColumnName("transaction_id");
+                    b.Property<DateTime>("ReceivedAt").HasColumnType("timestamp with time zone").HasColumnName("received_at");
+                    b.HasKey("Id").HasName("pk_payment_events");
+                    b.HasIndex("Channel", "Merchant", "EventId").IsUnique().HasDatabaseName("ix_payment_events_channel_merchant_event_id");
+                    b.ToTable("payment_events", (string)null);
+                });
+
+            modelBuilder.Entity("AuthCenter.Models.PaymentNotification", b =>
+                {
+                    b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint").HasColumnName("id");
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+                    b.Property<int>("ApplicationId").HasColumnType("integer").HasColumnName("application_id");
+                    b.Property<int>("Attempts").HasColumnType("integer").HasColumnName("attempts");
+                    b.Property<DateTime?>("DeliveredAt").HasColumnType("timestamp with time zone").HasColumnName("delivered_at");
+                    b.Property<string>("EventId").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)").HasColumnName("event_id");
+                    b.Property<string>("LastError").HasMaxLength(500).HasColumnType("character varying(500)").HasColumnName("last_error");
+                    b.Property<DateTime>("NextAttemptAt").HasColumnType("timestamp with time zone").HasColumnName("next_attempt_at");
+                    b.Property<string>("OrderNo").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)").HasColumnName("order_no");
+                    b.Property<string>("Payload").IsRequired().HasColumnType("text").HasColumnName("payload");
+                    b.Property<string>("Url").IsRequired().HasMaxLength(1000).HasColumnType("character varying(1000)").HasColumnName("url");
+                    b.HasKey("Id").HasName("pk_payment_notifications");
+                    b.HasIndex("OrderNo").IsUnique().HasDatabaseName("ix_payment_notifications_order_no");
+                    b.HasIndex("DeliveredAt", "NextAttemptAt").HasDatabaseName("ix_payment_notifications_delivered_at_next_attempt_at");
+                    b.ToTable("payment_notifications", (string)null);
+                });
+
+            modelBuilder.Entity("AuthCenter.Models.PaymentOrder", b =>
+                {
+                    b.Property<string>("OrderNo").HasMaxLength(64).HasColumnType("character varying(64)").HasColumnName("order_no");
+                    b.Property<int>("ApplicationId").HasColumnType("integer").HasColumnName("application_id");
+                    b.Property<string>("AppOrderNo").HasMaxLength(128).HasColumnType("character varying(128)").HasColumnName("app_order_no");
+                    b.Property<long>("AmountMinor").HasColumnType("bigint").HasColumnName("amount_minor");
+                    b.Property<string>("BuyerId").HasMaxLength(128).HasColumnType("character varying(128)").HasColumnName("buyer_id");
+                    b.Property<string>("CheckoutToken").HasColumnType("text").HasColumnName("checkout_token");
+                    b.Property<string>("CheckoutTokenHash").HasMaxLength(128).HasColumnType("character varying(128)").HasColumnName("checkout_token_hash");
+                    b.Property<DateTime?>("CheckoutTokenExpiresAt").HasColumnType("timestamp with time zone").HasColumnName("checkout_token_expires_at");
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone").HasColumnName("created_at");
+                    b.Property<string>("Currency").IsRequired().HasMaxLength(3).HasColumnType("character varying(3)").HasColumnName("currency");
+                    b.Property<string>("Description").IsRequired().HasMaxLength(1000).HasColumnType("character varying(1000)").HasColumnName("description");
+                    b.Property<string>("Mode").IsRequired().HasMaxLength(16).HasColumnType("character varying(16)").HasColumnName("mode");
+                    b.Property<string>("NotifyUrl").IsRequired().HasMaxLength(1000).HasColumnType("character varying(1000)").HasColumnName("notify_url");
+                    b.Property<DateTime?>("PaidAt").HasColumnType("timestamp with time zone").HasColumnName("paid_at");
+                    b.Property<int?>("ProductId").HasColumnType("integer").HasColumnName("product_id");
+                    b.Property<string>("ProductPublicId").HasMaxLength(64).HasColumnType("character varying(64)").HasColumnName("product_public_id");
+                    b.Property<string>("ProviderChannel").HasMaxLength(16).HasColumnType("character varying(16)").HasColumnName("provider_channel");
+                    b.Property<int?>("ProviderId").HasColumnType("integer").HasColumnName("provider_id");
+                    b.Property<string>("ProviderReference").HasMaxLength(256).HasColumnType("character varying(256)").HasColumnName("provider_reference");
+                    b.Property<string>("ProviderRedirectUrl").HasColumnType("text").HasColumnName("provider_redirect_url");
+                    b.Property<string>("ProviderQrCode").HasMaxLength(2000).HasColumnType("character varying(2000)").HasColumnName("provider_qr_code");
+                    b.Property<string>("ReturnMode").IsRequired().HasMaxLength(16).HasColumnType("character varying(16)").HasColumnName("return_mode");
+                    b.Property<string>("ReturnUrl").IsRequired().HasMaxLength(1000).HasColumnType("character varying(1000)").HasColumnName("return_url");
+                    b.Property<string>("State").HasMaxLength(256).HasColumnType("character varying(256)").HasColumnName("state");
+                    b.Property<string>("Status").IsRequired().HasMaxLength(16).HasColumnType("character varying(16)").HasColumnName("status");
+                    b.Property<string>("Subject").IsRequired().HasMaxLength(200).HasColumnType("character varying(200)").HasColumnName("subject");
+                    b.Property<string>("TicketToken").HasColumnType("text").HasColumnName("ticket_token");
+                    b.Property<string>("TransactionId").HasMaxLength(256).HasColumnType("character varying(256)").HasColumnName("transaction_id");
+                    b.Property<DateTime>("UpdatedAt").HasColumnType("timestamp with time zone").HasColumnName("updated_at");
+                    b.HasKey("OrderNo").HasName("pk_payment_orders");
+                    b.HasIndex("CheckoutTokenHash").IsUnique().HasDatabaseName("ix_payment_orders_checkout_token_hash");
+                    b.HasIndex("CreatedAt").HasDatabaseName("ix_payment_orders_created_at");
+                    b.HasIndex("Status", "UpdatedAt").HasDatabaseName("ix_payment_orders_status_updated_at");
+                    b.HasIndex("ApplicationId", "AppOrderNo").IsUnique().HasDatabaseName("ux_payment_orders_application_id_app_order_no")
+                        .HasFilter("app_order_no IS NOT NULL");
+                    b.ToTable("payment_orders", (string)null);
+                });
+
+            modelBuilder.Entity("AuthCenter.Models.PaymentProduct", b =>
+                {
+                    b.Property<int>("Id").ValueGeneratedOnAdd().HasColumnType("integer").HasColumnName("id");
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+                    b.Property<int>("ApplicationId").HasColumnType("integer").HasColumnName("application_id");
+                    b.Property<long>("AmountMinor").HasColumnType("bigint").HasColumnName("amount_minor");
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone").HasColumnName("created_at");
+                    b.Property<string>("Currency").IsRequired().HasMaxLength(3).HasColumnType("character varying(3)").HasColumnName("currency");
+                    b.Property<string>("DefaultReturnMode").IsRequired().HasMaxLength(16).HasColumnType("character varying(16)").HasColumnName("default_return_mode");
+                    b.Property<string>("DefaultReturnUrl").IsRequired().HasMaxLength(1000).HasColumnType("character varying(1000)").HasColumnName("default_return_url");
+                    b.Property<string>("Description").IsRequired().HasMaxLength(1000).HasColumnType("character varying(1000)").HasColumnName("description");
+                    b.Property<bool>("Enabled").HasColumnType("boolean").HasColumnName("enabled");
+                    b.Property<string>("Name").IsRequired().HasMaxLength(160).HasColumnType("character varying(160)").HasColumnName("name");
+                    b.Property<string>("NotifyUrl").IsRequired().HasMaxLength(1000).HasColumnType("character varying(1000)").HasColumnName("notify_url");
+                    b.PrimitiveCollection<int[]>("ProviderIds").IsRequired().HasColumnType("integer[]").HasColumnName("provider_ids");
+                    b.Property<string>("PublicId").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)").HasColumnName("public_id");
+                    b.Property<DateTime>("UpdatedAt").HasColumnType("timestamp with time zone").HasColumnName("updated_at");
+                    b.HasKey("Id").HasName("pk_payment_products");
+                    b.HasIndex("PublicId").IsUnique().HasDatabaseName("ix_payment_products_public_id");
+                    b.ToTable("payment_products", (string)null);
+                });
+
+            modelBuilder.Entity("AuthCenter.Models.FeatureChange", b =>
+                {
+                    b.Property<string>("Key").HasColumnType("text").HasColumnName("key");
+                    b.Property<int>("Version").HasColumnType("integer").HasColumnName("version");
+                    b.Property<string>("ActorId").IsRequired().HasColumnType("text").HasColumnName("actor_id");
+                    b.Property<DateTime>("ChangedAt").HasColumnType("timestamp with time zone").HasColumnName("changed_at");
+                    b.Property<bool>("Enabled").HasColumnType("boolean").HasColumnName("enabled");
+                    b.Property<string>("Reason").IsRequired().HasMaxLength(200).HasColumnType("character varying(200)").HasColumnName("reason");
+                    b.Property<long>("TotpStep").HasColumnType("bigint").HasColumnName("totp_step");
+                    b.HasKey("Key", "Version").HasName("pk_feature_changes");
+                    b.HasIndex("ActorId", "TotpStep").IsUnique().HasDatabaseName("ix_feature_changes_actor_id_totp_step");
+                    b.ToTable("feature_changes", (string)null);
+                });
+
             modelBuilder.Entity("AuthCenter.Models.Application", b =>
                 {
                     b.Property<int>("Id")
@@ -405,6 +542,9 @@ namespace AuthCenter.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_provider_name");
 
+                    b.Property<Guid?>("PaymentInstance").HasColumnType("uuid").HasColumnName("payment_instance");
+                    b.Property<string>("PaymentSettings").HasColumnType("text").HasColumnName("payment_settings");
+                    b.Property<string>("PaymentMerchant").HasColumnType("text").HasColumnName("payment_merchant");
                     b.ToTable("provider", (string)null);
                 });
 
@@ -791,6 +931,14 @@ namespace AuthCenter.Migrations
                         .HasDatabaseName("ix_web_authn_credential_user_id");
 
                     b.ToTable("web_authn_credential", (string)null);
+                });
+
+            modelBuilder.Entity("AuthCenter.Models.PaymentBinding", b =>
+                {
+                    b.HasOne("AuthCenter.Models.Application", null).WithMany().HasForeignKey("ApplicationId")
+                        .OnDelete(DeleteBehavior.Restrict).IsRequired().HasConstraintName("fk_payment_bindings_application_application_id");
+                    b.HasOne("AuthCenter.Models.Provider", null).WithMany().HasForeignKey("ProviderId")
+                        .OnDelete(DeleteBehavior.Restrict).IsRequired().HasConstraintName("fk_payment_bindings_provider_provider_id");
                 });
 
             modelBuilder.Entity("AuthCenter.Models.Application", b =>

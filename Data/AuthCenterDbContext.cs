@@ -21,6 +21,13 @@ namespace AuthCenter.Data
         public IQueryable<Group> PhysicalGroups => Group.Where(g => !g.IsVirtual);
         public DbSet<VirtualGroup> VirtualGroups { get; set; } = default!;
         public DbSet<Provider> Provider { get; set; } = default!;
+        public DbSet<FeatureChange> FeatureChanges { get; set; } = default!;
+        public DbSet<PaymentBinding> PaymentBindings { get; set; } = default!;
+        public DbSet<PaymentTicket> PaymentTickets { get; set; } = default!;
+        public DbSet<PaymentEvent> PaymentEvents { get; set; } = default!;
+        public DbSet<PaymentProduct> PaymentProducts { get; set; } = default!;
+        public DbSet<PaymentOrder> PaymentOrders { get; set; } = default!;
+        public DbSet<PaymentNotification> PaymentNotifications { get; set; } = default!;
         public DbSet<WebAuthnCredential> WebAuthnCredential { get; set; } = default!;
         public DbSet<UserThirdpartInfo> UserThirdpartInfos { get; set; } = default!;
         public DbSet<UserSession> UserSessions { get; set; } = default!;
@@ -40,6 +47,19 @@ namespace AuthCenter.Data
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
+            modelBuilder.Entity<PaymentBinding>().HasOne<Application>().WithMany()
+                .HasForeignKey(b => b.ApplicationId).OnDelete(DeleteBehavior.Restrict);
+            modelBuilder.Entity<PaymentBinding>().HasOne<Provider>().WithMany()
+                .HasForeignKey(b => b.ProviderId).OnDelete(DeleteBehavior.Restrict);
+            modelBuilder.Entity<PaymentBinding>().HasIndex(b => b.CallbackId).IsUnique();
+            modelBuilder.Entity<PaymentOrder>().HasIndex(o => o.CheckoutTokenHash).IsUnique();
+            modelBuilder.Entity<PaymentTicket>().HasIndex(t => t.OrderNo);
+            modelBuilder.Entity<PaymentOrder>().HasIndex(o => new { o.ApplicationId, o.AppOrderNo }).IsUnique()
+                .HasFilter("app_order_no IS NOT NULL").HasDatabaseName("ux_payment_orders_application_id_app_order_no");
+            modelBuilder.Entity<PaymentOrder>().HasIndex(o => new { o.Status, o.UpdatedAt });
+            modelBuilder.Entity<PaymentOrder>().HasIndex(o => o.CreatedAt);
+            modelBuilder.Entity<PaymentNotification>().HasIndex(n => n.OrderNo).IsUnique();
+            modelBuilder.Entity<PaymentNotification>().HasIndex(n => new { n.DeliveredAt, n.NextAttemptAt });
             modelBuilder.Entity<User>().Property(u => u.SecurityStamp)
                 .IsConcurrencyToken().HasDefaultValueSql("replace(gen_random_uuid()::text, '-', '')");
             modelBuilder.Entity<User>().Property(u => u.PasswordIsInitial).HasDefaultValue(false);

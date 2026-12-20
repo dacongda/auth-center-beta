@@ -37,6 +37,7 @@ data/postgres
 avatar
 upload
 ui
+Modules
 wwwroot
 docs
 tests

@@ -58,7 +58,7 @@ async function fixture(t) {
     if (url.origin !== origin) return route.abort();
     if (url.pathname.startsWith('/api/')) {
       const key = url.pathname.slice(5).toLowerCase();
-      calls.push({ key, url, method: request.method(), body: request.postDataJSON() });
+      calls.push({ key, url, method: request.method(), body: request.postDataJSON(), headers: request.headers() });
       const result = typeof api[key] === 'function' ? api[key](url) : api[key];
       if (!(key in api)) errors.push(`Unexpected API: ${key}`);
       return route.fulfill({ json: result === null ? { code: 1, message: 'Fixture error' } : { code: 0, data: result } });
@@ -122,7 +122,7 @@ test('Organization admins see users, applications and audit logs but not platfor
     assert.match(text, /用户列表/);
     assert.match(text, /应用列表/);
     assert.match(text, /审计日志/);
-    assert.doesNotMatch(text, /证书列表|身份提供者/);
+    assert.doesNotMatch(text, /证书列表|提供商列表/);
   }
   await button('用户列表').click();
   const tree = page.locator('.user-page__tree');
@@ -144,6 +144,908 @@ test('Organization admins see users, applications and audit logs but not platfor
   await go('/management/add-group?parentId=7');
   assert.equal(new URL(page.url()).pathname, '/management/add-group');
   assert.ok(!calls.some(c => /^(cert|provider)\/|^group$|getusersessionlist/.test(c.key)));
+});
+
+const payment = { key: 'payment', enabled: true, installed: true, ready: true, online: true, passwordReady: true, totpReady: true, canChange: true, version: 3 };
+
+test('Payment and system administration reject organization admins even with a module hint', async t => {
+  const { api, page, login, go, calls } = await fixture(t);
+  organization(api);
+  api['user/info'].paymentEnabled = true;
+  await login('/workspace');
+  assert.doesNotMatch(await page.locator('body').innerText(), /系统管理|支付中心/);
+  for (const path of ['/system/features', '/payment']) {
+    await go(path);
+    assert.equal(new URL(page.url()).pathname, '/403', path);
+  }
+  assert.ok(!calls.some(c => /^(system|modules)\//.test(c.key)));
+});
+
+test('Payment discovery requires a hint and navigation rechecks readiness before loading the module', async t => {
+  const { api, page, login, go, calls, button } = await fixture(t);
+  await login('/workspace');
+  await button('系统管理').waitFor();
+  assert.equal(await page.getByText('支付中心').count(), 0);
+  await go('/payment');
+  await page.getByText('页面不存在', { exact: true }).waitFor();
+  assert.ok(!calls.some(c => c.key === 'system/features'));
+
+  api['user/info'].paymentEnabled = true;
+  api['system/features'] = [payment];
+  await go('/workspace');
+  await page.locator('.app-sidebar').getByText('支付中心').waitFor();
+  api['system/features'] = [{ ...payment, ready: 'true' }];
+  await button('支付中心').click();
+  await page.waitForURL(origin + '/403');
+  assert.equal(await page.getByText('支付中心').count(), 0);
+  assert.equal(calls.filter(c => c.key === 'system/features').length, 2);
+  assert.ok(!(await page.evaluate(() => performance.getEntriesByType('resource').some(e => e.name.includes('/module-page-')))));
+});
+
+test('System features require installation, security setup, a reason and a six-digit TOTP before changing the versioned switch', async t => {
+  const { api, page, login, button, capture, calls } = await fixture(t);
+  const item = { ...payment, enabled: false, ready: false, installed: false, online: false, passwordReady: false, totpReady: false, canChange: false, version: 0 };
+  api['system/features'] = [item];
+  await login('/system/features');
+  const toggle = page.locator('.n-switch');
+  await page.getByText('未安装', { exact: true }).waitFor();
+  await page.getByText('安全设置进度 0/2').waitFor();
+  await button('去修改密码').waitFor();
+  await button('去开启 TOTP').waitFor();
+  assert.equal(calls.find(c => c.key === 'system/features').url.searchParams.get('checkOnline'), 'true');
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+  Object.assign(item, { installed: true, passwordReady: true });
+  await button('刷新').click();
+  await page.getByText('已安装', { exact: true }).waitFor();
+  await page.getByText('安全设置进度 1/2').waitFor();
+  await page.getByText('服务离线或不可用').waitFor();
+  assert.equal(await button('去修改密码').count(), 0);
+  Object.assign(item, { totpReady: true, canChange: true });
+  await button('刷新').click();
+  await page.getByText('安全设置进度 2/2').waitFor();
+  await toggle.click();
+  const submit = button('启用支付中心');
+  const code = page.locator('input[autocomplete="one-time-code"]');
+  await code.fill('012345');
+  assert.ok(await submit.isDisabled());
+  await page.locator('textarea').first().fill('  Enable directory  ');
+  await code.fill('12345x');
+  assert.ok(await submit.isDisabled());
+  await code.fill('012345');
+  api['system/features/payment'] = { ...item, enabled: true, version: 1 };
+  assert.deepEqual(await capture('system/features/payment', () => submit.click()), {
+    enabled: true, version: 0, reason: 'Enable directory', totp: '012345',
+  });
+  await page.getByText(/联系运维启动模块容器/).waitFor();
+  assert.equal(calls.find(c => c.key === 'system/features/payment').method, 'PUT');
+  const menu = page.locator('.app-sidebar').getByText('支付中心');
+  assert.equal(await menu.count(), 0);
+  Object.assign(item, { enabled: true, ready: true, online: true, version: 1 });
+  await button('刷新').click();
+  await menu.waitFor();
+  await toggle.click();
+  await page.locator('textarea').first().fill('Disable directory');
+  await code.fill('654321');
+  Object.assign(item, { enabled: false, ready: false, version: 2 });
+  api['system/features/payment'] = item;
+  assert.deepEqual(await capture('system/features/payment', () => button('关闭支付中心').click()), {
+    enabled: false, version: 1, reason: 'Disable directory', totp: '654321',
+  });
+  await menu.waitFor({ state: 'hidden' });
+  await page.getByText(/不会自动停止容器/).waitFor();
+  await page.getByText('服务在线', { exact: true }).waitFor();
+});
+
+function paymentData(api) {
+  api['user/info'].paymentEnabled = true;
+  api['system/features'] = [payment];
+  const unbound = { displayName: '', merchant: '', configured: false, callbackUrl: '' };
+  api['modules/payment/providers'] = { version: 3, items: [
+    { id: 7, name: 'shop', displayName: 'Online', channel: 'Stripe', merchant: 'shop-1', configured: true, applicationId: 1, applicationName: 'Demo', callbackUrl: `${origin}/callbacks/stripe` },
+    { ...unbound, id: 8, name: 'ali', channel: 'Alipay' }, { ...unbound, id: 9, name: 'wx-1', channel: 'WeChatPay' }, { ...unbound, id: 10, name: 'wx-2', channel: 'WeChatPay' },
+  ] };
+  api['modules/payment/events'] = { version: 3, items: [{
+    id: 1, providerName: 'shop', channel: 'Stripe', applicationName: 'Demo', eventId: 'evt_1', eventType: '<b>payment.succeeded</b>',
+    transactionId: 'txn_1', receivedAt: '2026-12-19T08:30:00Z',
+  }] };
+  api['modules/payment/apps'] = [{ id: 1, name: 'demo', displayName: 'Demo', clientId: 'demo-client' }];
+  api['modules/payment/products'] = { version: 3, items: [{
+    id: 1, publicId: 'prod_demo', applicationId: 1, applicationName: 'Demo', name: 'Monthly',
+    description: 'Monthly plan', amountMinor: 1234, currency: 'CNY', providerIds: [7], enabled: true,
+    defaultReturnMode: 'CENTER_RESULT', defaultReturnUrl: '', notifyUrl: 'https://demo.invalid/notify',
+  }] };
+  api['modules/payment/orders'] = { version: 3, total: 0, items: [] };
+  api['modules/payment/products/1'] = {};
+}
+
+test('Payment providers have a separate editor but are selectable in applications', async t => {
+  const { api, page, login, button, capture, go, app } = await fixture(t);
+  paymentData(api);
+  await login('/auth-safe/provider');
+  assert.equal(await button('添加支付提供商').count(), 0);
+  await go('/payment/providers');
+  await button('新增支付提供商').click();
+  const inputs = page.locator('.n-modal .n-input input');
+  await inputs.nth(0).fill('shop-2');
+  await inputs.nth(2).fill('acct_demo');
+  await inputs.nth(3).fill('whsec_test');
+  await inputs.nth(4).fill('sk_test_demo');
+  const created = await capture('modules/payment/providers', () => button('保存').click());
+  assert.equal(created.channel, 'Stripe');
+  assert.equal(created.settings.AccountId, 'acct_demo');
+  api['application/options'].providers = [{ name: 'shop-2', type: 'Payment', subType: 'Stripe', id: 7 }, { name: 'captcha', id: 4, type: 'Captcha', subType: 'HCaptcha' }];
+  app.providerItems = [{ providerId: 4, type: 'Captcha', rule: [] }];
+  await go('/auth-safe/edit-application/1');
+  await page.getByText('提供商与表单', { exact: true }).click();
+  await page.locator('.n-dynamic-input:visible').last().locator('.n-select').first().click();
+  await page.locator('.n-base-select-option:visible').filter({ hasText: 'shop' }).click();
+  const saved = await capture('application', () => button('提交').click());
+  assert.equal(saved.paymentVersion, 3);
+  assert.deepEqual(saved.providerItems, [{ providerId: 7, type: 'Payment', rule: [] }]);
+});
+
+test('Payment providers link to the bound application or application list and copy only generated callbacks', async t => {
+  const { api, page, login, go, button } = await fixture(t);
+  paymentData(api);
+  await login('/payment');
+  const rows = page.locator('.app-table tbody tr');
+  const stripe = rows.filter({ hasText: 'Stripe' });
+  assert.match(await stripe.innerText(), /shop-1.*已配置.*Demo/s);
+  await stripe.getByText(`${origin}/callbacks/stripe`).waitFor();
+  assert.equal(await button('复制').count(), 1);
+  await page.evaluate(() => { navigator.clipboard.writeText = async value => { window.copied = value; }; });
+  await button('复制').click();
+  assert.equal(await page.evaluate(() => window.copied), `${origin}/callbacks/stripe`);
+  await stripe.getByRole('button', { name: '编辑应用' }).click();
+  await page.waitForURL(origin + '/auth-safe/edit-application/1');
+  await go('/payment');
+  const alipay = rows.filter({ hasText: '支付宝' });
+  assert.match(await alipay.innerText(), /待配置商户.*未绑定/s);
+  await alipay.getByRole('button', { name: '应用列表' }).click();
+  await page.waitForURL(origin + '/auth-safe/application');
+});
+
+test('Payment deep links restore native localized tables, fetch callbacks on demand and recheck access on visibility change', async t => {
+  const { api, page, login, calls, button } = await fixture(t);
+  paymentData(api);
+  await login('/payment?tab=directory#list');
+  const table = page.locator('.app-table');
+  await table.getByText('微信支付').first().waitFor();
+  assert.equal(await page.locator('iframe').count(), 0);
+  assert.ok(!calls.some(c => c.key === 'modules/payment/events'));
+  await page.locator('.app-header__right .n-button').nth(1).click();
+  await page.getByText('English', { exact: true }).click();
+  await table.getByText('WeChat Pay').first().waitFor();
+  await table.getByText('Callback URL').waitFor();
+  await page.getByText('Callback history', { exact: true }).click();
+  await table.getByText('<b>payment.succeeded</b>', { exact: true }).waitFor();
+  await table.getByText('txn_1').waitFor();
+  api['modules/payment/events'].items[0].eventId = 'evt_2';
+  await button('Refresh').click();
+  await table.getByText('evt_2').waitFor();
+  const visibility = state => page.evaluate(value => {
+    Object.defineProperty(document, 'visibilityState', { value, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  await visibility('hidden');
+  await table.waitFor({ state: 'detached' });
+  await visibility('visible');
+  await table.getByText('evt_2').waitFor();
+  await visibility('hidden');
+  await table.waitFor({ state: 'detached' });
+  api['system/features'] = [{ ...payment, enabled: false, version: 4 }];
+  await visibility('visible');
+  await page.waitForURL(origin + '/403');
+  await page.getByText('Payment center').waitFor({ state: 'detached' });
+  assert.deepEqual(calls.filter(c => c.key.startsWith('modules/payment/')).map(c => c.key), [
+    'modules/payment/providers', 'modules/payment/events', 'modules/payment/events', 'modules/payment/events',
+  ]);
+});
+
+test('Payment rejects stale provider and callback versions', async t => {
+  const { api, page, login, go } = await fixture(t);
+  paymentData(api);
+  api['modules/payment/providers'].version = 2;
+  await login('/workspace');
+  await go('/payment');
+  await page.waitForURL(origin + '/403');
+  await page.getByText('支付中心').waitFor({ state: 'detached' });
+  api['modules/payment/providers'].version = 3;
+  api['modules/payment/events'].version = 2;
+  await go('/payment');
+  await page.getByText('回调记录', { exact: true }).click();
+  await page.waitForURL(origin + '/403');
+  await page.getByText('支付中心').waitFor({ state: 'detached' });
+});
+
+test('Payment products support creating, editing and deleting with configured provider filtering', async t => {
+  const { api, page, login, button, capture, go } = await fixture(t);
+  paymentData(api);
+  await login('/workspace');
+  await go('/payment/products');
+  const table = page.locator('.app-table');
+  await table.locator('tbody tr').filter({ hasText: 'Monthly' }).waitFor();
+  await table.getByText('¥12.34').waitFor();
+  await button('新增商品').click();
+  const modal = page.locator('.n-modal');
+  await modal.locator('.n-select').nth(0).click();
+  await page.locator('.n-base-select-option:visible').filter({ hasText: 'Demo' }).click();
+  await modal.locator('.n-select').nth(2).click();
+  const providerOptions = page.locator('.n-base-select-option:visible');
+  await providerOptions.filter({ hasText: 'Online' }).waitFor();
+  assert.equal(await providerOptions.filter({ hasText: 'ali' }).count(), 0);
+  await providerOptions.filter({ hasText: 'Online' }).click();
+  await modal.getByLabel('名称').fill('Annual');
+  await modal.getByLabel('描述').fill('Annual plan');
+  await modal.getByLabel('金额（最小货币单位）').fill('2025');
+  await modal.getByLabel('金额（最小货币单位）').press('Tab');
+  await modal.getByLabel('默认回调地址').fill('https://demo.invalid/return');
+  const created = await capture('modules/payment/products', () => modal.getByRole('button', { name: '保存' }).click());
+  assert.deepEqual(created, {
+    applicationId: 1,
+    name: 'Annual',
+    description: 'Annual plan',
+    amountMinor: 2025,
+    currency: 'CNY',
+    providerIds: [7],
+    enabled: true,
+    defaultReturnMode: 'APP_TICKET',
+    defaultReturnUrl: 'https://demo.invalid/return',
+    notifyUrl: '',
+  });
+  await page.locator('.n-modal').waitFor({ state: 'hidden' });
+  const row = table.locator('tbody tr').filter({ hasText: 'Monthly' });
+  await row.getByRole('button', { name: '编辑', exact: true }).click();
+  const editModal = page.locator('.n-modal');
+  await editModal.getByLabel('名称').fill('Monthly Plus');
+  const updated = await capture('modules/payment/products/1', () => editModal.getByRole('button', { name: '保存' }).click());
+  assert.equal(updated.name, 'Monthly Plus');
+  assert.equal(updated.amountMinor, 1234);
+  assert.deepEqual(updated.providerIds, [7]);
+  assert.equal(updated.defaultReturnMode, 'CENTER_RESULT');
+  await page.locator('.n-modal').waitFor({ state: 'hidden' });
+  await row.getByRole('button', { name: '删除', exact: true }).click();
+  const [deleted] = await Promise.all([
+    page.waitForRequest(r => new URL(r.url()).pathname === '/api/modules/payment/products/1' && r.method() === 'DELETE'),
+    page.getByRole('button', { name: '确认', exact: true }).click(),
+  ]);
+  assert.equal(deleted.method(), 'DELETE');
+});
+
+test('Public payment pages work without an admin session', async t => {
+  const { api, page, go, calls, capture } = await fixture(t);
+  const provider = { id: 7, name: 'shop', displayName: 'Online', channel: 'Stripe' };
+  const product = {
+    publicId: 'prod_demo', name: 'Monthly', description: 'Monthly plan', amountMinor: 1234,
+    currency: 'CNY', defaultReturnMode: 'CENTER_RESULT', providers: [provider],
+  };
+  api['pay/products'] = [product];
+  api['pay/products/prod_demo'] = product;
+  api['pay/products/prod_demo/orders'] = {
+    orderNo: 'ORD-1', checkoutUrl: `${origin}/pay/checkout?token=tok_1`, expiresAt: '2026-12-19T09:00:00Z',
+  };
+  api['pay/checkout/tok_1'] = {
+    orderNo: 'ORD-1', subject: 'Monthly', description: 'Monthly plan', amountMinor: 1234, currency: 'CNY',
+    status: 'PENDING', providerId: null, providerName: null, providers: [provider],
+    redirectUrl: null, qrCode: null, returnMode: 'CENTER_RESULT', state: '',
+    mode: 'CENTER', returnUrl: '', hasReturnUrl: false,
+  };
+  api['pay/checkout/tok_1/result'] = {
+    status: 'PENDING', paid: false, redirectUrl: '', returnMode: 'CENTER_RESULT', paidAt: null, notificationPending: false,
+    mode: 'CENTER', returnUrl: '', hasReturnUrl: false,
+  };
+  await go('/pay/products');
+  await page.getByText('Monthly', { exact: true }).waitFor();
+  await page.getByText('¥12.34').waitFor();
+  assert.equal(await page.locator('.app-sidebar').count(), 0);
+  await page.getByRole('button', { name: '去支付' }).click();
+  await page.waitForURL(origin + '/pay/product/prod_demo');
+  await page.locator('.n-radio').filter({ hasText: 'Online' }).click();
+  const order = await capture('pay/products/prod_demo/orders', () => page.getByRole('button', { name: '立即支付' }).click());
+  assert.deepEqual(order, { providerId: 7 });
+  await page.waitForURL(origin + '/pay/checkout?token=tok_1');
+  await page.getByText('ORD-1', { exact: true }).waitFor();
+  await page.locator('.n-radio').filter({ hasText: 'Online' }).click();
+  api['pay/checkout/tok_1/pay'] = {
+    status: 'PAYING', redirectUrl: null, qrCode: 'https://qr.example.invalid/pay', reference: 'ref_1',
+  };
+  const attempt = await capture('pay/checkout/tok_1/pay', () => page.getByRole('button', { name: '立即支付' }).click());
+  assert.deepEqual(attempt, { providerId: 7 });
+  await page.getByText('请扫描二维码完成支付').waitFor();
+  await page.getByText('https://qr.example.invalid/pay').waitFor();
+  const qrImage = page.locator('.pay-qr__image');
+  await qrImage.waitFor();
+  assert.match(await qrImage.getAttribute('src'), /^data:image\/png;base64,/);
+  api['pay/checkout/tok_1/result'] = {
+    status: 'PAID', paid: true, redirectUrl: '', returnMode: 'CENTER_RESULT',
+    paidAt: '2026-12-19T09:00:00Z', notificationPending: true,
+    mode: 'CENTER', returnUrl: '', hasReturnUrl: false,
+  };
+  await page.waitForURL(origin + '/pay/result?token=tok_1', { timeout: 8000 });
+  await page.getByText('支付成功，等待应用确认').waitFor();
+  assert.ok(calls.some(c => c.key === 'pay/checkout/tok_1/result'));
+  assert.ok(!calls.some(c => c.key === 'user/info' || c.key === 'system/features'));
+});
+
+test('Payment tables tolerate missing application and provider display names', async t => {
+  const { api, page, login, go } = await fixture(t);
+  paymentData(api);
+  api['modules/payment/apps'] = [
+    { id: 1, name: 'demo', clientId: 'demo-client' },
+    { id: 2, name: 'legacy', displayName: null, clientId: 'legacy-client' },
+  ];
+  delete api['modules/payment/providers'].items[0].displayName;
+  api['modules/payment/providers'].items[1].displayName = null;
+  await login('/workspace');
+  await go('/payment/products');
+  await page.locator('.app-table tbody tr').filter({ hasText: 'Monthly' }).waitFor();
+  assert.equal(new URL(page.url()).pathname, '/payment/products');
+  assert.equal(await page.locator('.app-sidebar').getByText('支付中心').count(), 1);
+  await page.getByRole('button', { name: '新增商品', exact: true }).click();
+  const modal = page.locator('.n-modal');
+  await modal.locator('.n-select').nth(0).click();
+  await page.locator('.n-base-select-option:visible').filter({ hasText: 'legacy' }).waitFor();
+  await page.keyboard.press('Escape');
+  await go('/payment/providers');
+  const shop = page.locator('.app-table tbody tr').filter({ hasText: 'shop' });
+  await shop.waitFor();
+  assert.match(await shop.innerText(), /—/);
+  const alipay = page.locator('.app-table tbody tr').filter({ hasText: '支付宝' });
+  await alipay.waitFor();
+  assert.match(await alipay.innerText(), /—/);
+});
+
+test('Payment data failures stay on the module with an inline retry instead of redirecting to 403', async t => {
+  const { api, page, login, go, calls } = await fixture(t);
+  paymentData(api);
+  await login('/workspace');
+  let fail = true;
+  await page.route('**/api/modules/payment/products', route => {
+    if (!fail) return route.fallback();
+    return route.fulfill({
+      status: 500, contentType: 'application/json',
+      body: JSON.stringify({ code: 500, message: 'fixture failure' }),
+    });
+  });
+  await go('/payment/products');
+  await page.getByText('加载支付中心数据失败', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, '/payment/products');
+  assert.equal(await page.locator('.app-sidebar').getByText('支付中心').count(), 1);
+  assert.ok(!calls.some(c => c.key === 'modules/payment/products'));
+  fail = false;
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.locator('.app-table tbody tr').filter({ hasText: 'Monthly' }).waitFor();
+  assert.ok(calls.some(c => c.key === 'modules/payment/products'));
+});
+
+test('Payment tabs replace routes without duplicate history entries or data loads', async t => {
+  const { api, page, login, go, calls } = await fixture(t);
+  paymentData(api);
+  await login('/workspace');
+  await go('/payment');
+  await page.locator('.app-table tbody tr').filter({ hasText: 'shop' }).waitFor();
+  const historyLength = await page.evaluate(() => history.length);
+  const tab = text => page.locator('.n-tabs-tab').filter({ hasText: text });
+  await tab('商品').click();
+  await page.waitForURL(origin + '/payment/products');
+  await page.locator('.app-table tbody tr').filter({ hasText: 'Monthly' }).waitFor();
+  await tab('订单').click();
+  await page.waitForURL(origin + '/payment/orders');
+  await page.getByPlaceholder(/搜索订单号/).waitFor();
+  await tab('回调记录').click();
+  await page.waitForURL(origin + '/payment/events');
+  await page.locator('.app-table tbody tr').filter({ hasText: 'evt_1' }).waitFor();
+  assert.equal(await page.evaluate(() => history.length), historyLength);
+  assert.equal(calls.filter(c => c.key === 'modules/payment/products').length, 1);
+  assert.equal(calls.filter(c => c.key === 'modules/payment/orders').length, 1);
+  assert.equal(calls.filter(c => c.key === 'modules/payment/events').length, 1);
+});
+
+test('Payment orders display optional buyer and transaction IDs and search both with the common filter', async t => {
+  const { api, page, login, button } = await fixture(t);
+  paymentData(api);
+  const order = {
+    orderNo: 'ORD-1', appOrderNo: 'SHOP-1', applicationId: 1, applicationName: 'Demo', mode: 'APP',
+    subject: 'Monthly', amountMinor: 1234, currency: 'CNY', status: 'PAID',
+    createdAt: '2026-12-19T09:00:00Z', updatedAt: '2026-12-19T09:05:00Z',
+  };
+  const buyerId = 'buyer+alice', transactionId = 'txn_123';
+  api['modules/payment/orders'] = { version: 3, total: 3, items: [
+    { ...order, buyerId, transactionId }, { ...order, orderNo: 'ORD-2', buyerId: null, transactionId: null },
+    { ...order, orderNo: 'ORD-3', mode: 'CENTER' },
+  ] };
+  await login('/payment/orders');
+  const table = page.locator('.app-table');
+  await table.getByText(buyerId, { exact: true }).waitFor();
+  const headers = await table.locator('thead th').allInnerTexts();
+  assert.ok(headers.includes('订单状态') && !headers.includes('接入状态'));
+  for (const [name, value] of [['应用侧购买者标识', buyerId], ['交易号', transactionId]]) {
+    const index = headers.indexOf(name);
+    assert.notEqual(index, -1);
+    assert.deepEqual(await table.locator(`tbody tr td:nth-child(${index + 1})`).allInnerTexts(), [value, '—', '—']);
+  }
+  const input = page.getByPlaceholder(/购买者标识.*交易号/);
+  for (const term of [buyerId, transactionId]) {
+    await input.fill(`  ${term}  `);
+    const [request] = await Promise.all([
+      page.waitForRequest(r => new URL(r.url()).pathname === '/api/modules/payment/orders'),
+      term === buyerId ? input.press('Enter') : button('查询').click(),
+    ]);
+    assert.deepEqual(Object.fromEntries(new URL(request.url()).searchParams), { page: '1', pageSize: '20', search: term });
+  }
+});
+
+test('Pay result waits for app confirmation, returns manually on timeout and automatically on success', async t => {
+  const { api, page, go, button } = await fixture(t);
+  const redirectUrl = 'https://shop.example.invalid/done?payment_order=ORD-1&state=test';
+  await page.route('https://shop.example.invalid/**', route => route.fulfill({ body: 'Shop' }));
+  const pending = { status: 'PAID', paid: true, mode: 'APP', notificationPending: true, returnUrl: 'https://shop.example.invalid/done' };
+  const key = 'pay/checkout/tok_notify/result';
+  api[key] = pending;
+  await go('/pay/result?token=tok_notify');
+  await page.getByText('支付成功，等待应用确认').waitFor();
+  assert.equal(await button('返回应用').count(), 0);
+  api[key] = { ...pending, notificationPending: false, notificationTimedOut: true, redirectUrl };
+  await page.getByText('支付成功，应用尚未确认').waitFor();
+  assert.equal(await button('返回商品列表').count(), 0);
+  await button('返回应用').click();
+  await page.waitForURL(redirectUrl);
+
+  api[key] = pending;
+  await go('/pay/result?token=tok_notify');
+  await page.getByText('支付成功，等待应用确认').waitFor();
+  api[key] = { ...pending, notificationPending: false, notificationTimedOut: false, redirectUrl };
+  await page.waitForURL(redirectUrl);
+});
+
+test('Pay result stops polling on terminal states and settled payments', async t => {
+  const { api, page, go, calls } = await fixture(t);
+  const result = overrides => ({
+    status: 'PENDING', paid: false, redirectUrl: '', returnMode: 'CENTER_RESULT', paidAt: null,
+    notificationPending: false, mode: 'CENTER', returnUrl: '', hasReturnUrl: false, ...overrides,
+  });
+  api['pay/checkout/tok_paid/result'] = result({ status: 'PAID', paid: true, paidAt: '2026-12-19T09:00:00Z' });
+  api['pay/checkout/tok_failed/result'] = result({ status: 'FAILED' });
+  api['pay/checkout/tok_pending/result'] = result({ status: 'PENDING' });
+  await go('/pay/result?token=tok_paid');
+  await page.getByText('支付成功', { exact: true }).waitFor();
+  await page.waitForTimeout(2400);
+  assert.equal(calls.filter(c => c.key === 'pay/checkout/tok_paid/result').length, 1);
+  await go('/pay/result?token=tok_failed');
+  await page.getByText('支付失败', { exact: true }).waitFor();
+  await page.waitForTimeout(2400);
+  assert.equal(calls.filter(c => c.key === 'pay/checkout/tok_failed/result').length, 1);
+  await go('/pay/result?token=tok_pending');
+  await page.getByText('待支付', { exact: true }).waitFor();
+  await page.waitForTimeout(2400);
+  assert.ok(calls.filter(c => c.key === 'pay/checkout/tok_pending/result').length >= 2);
+});
+
+test('Pay result stops polling on missing sessions and blocks unsafe redirects', async t => {
+  const { api, page, go, calls } = await fixture(t);
+  let missing = 0;
+  await page.route('**/api/pay/checkout/tok_missing/result', route => {
+    missing += 1;
+    return route.fulfill({
+      status: 404, contentType: 'application/json',
+      body: JSON.stringify({ code: 404, message: 'not found' }),
+    });
+  });
+  await go('/pay/result?token=tok_missing');
+  await page.getByText('支付会话无效或已过期', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '返回商品列表' }).count(), 0);
+  await page.waitForTimeout(2400);
+  assert.equal(missing, 1);
+  api['pay/checkout/tok_unsafe/result'] = {
+    status: 'PAID', paid: true, redirectUrl: 'javascript:window.__pwned=1', returnMode: 'CENTER_RESULT',
+    paidAt: '2026-12-19T09:00:00Z', notificationPending: false,
+    mode: 'CENTER', returnUrl: '', hasReturnUrl: false,
+  };
+  await go('/pay/result?token=tok_unsafe');
+  await page.getByText('支付跳转地址无效，已阻止跳转。', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.__pwned), undefined);
+  assert.equal(new URL(page.url()).pathname, '/pay/result');
+  await page.waitForTimeout(2400);
+  assert.equal(calls.filter(c => c.key === 'pay/checkout/tok_unsafe/result').length, 1);
+  api['pay/checkout/tok_unsafe/result'].notificationTimedOut = true;
+  delete api['pay/checkout/tok_unsafe/result'].mode;
+  await go('/pay/result?token=tok_unsafe');
+  await page.getByText('支付跳转地址无效，已阻止跳转。', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /返回应用|返回商品列表/ }).count(), 0);
+  assert.equal(await page.evaluate(() => window.__pwned), undefined);
+});
+
+test('Checkout requires an explicit redirect, validates protocols and supports cancelled re-pay', async t => {
+  const { api, page, go, capture } = await fixture(t);
+  const base = {
+    orderNo: 'ORD-1', subject: 'Monthly', description: 'Monthly plan', amountMinor: 1234, currency: 'CNY',
+    status: 'PAYING', providerId: 7, providerName: 'Online', providers: [], redirectUrl: null, qrCode: null,
+    returnMode: 'CENTER_RESULT', state: '', mode: 'CENTER', returnUrl: '', hasReturnUrl: false,
+  };
+  api['pay/checkout/tok_redirect'] = { ...base, orderNo: 'ORD-R', redirectUrl: `${origin}/channel` };
+  await go('/pay/checkout?token=tok_redirect');
+  await page.getByText('ORD-R', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '继续前往支付', exact: true }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).pathname, '/pay/checkout');
+  assert.equal(new URL(page.url()).searchParams.get('token'), 'tok_redirect');
+
+  api['pay/checkout/tok_unsafe'] = { ...base, orderNo: 'ORD-U', redirectUrl: 'javascript:window.__pwned=1' };
+  await go('/pay/checkout?token=tok_unsafe');
+  await page.getByText('ORD-U', { exact: true }).waitFor();
+  await page.getByText('支付跳转地址无效，已阻止跳转。', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '继续前往支付', exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => window.__pwned), undefined);
+  assert.equal(new URL(page.url()).pathname, '/pay/checkout');
+
+  api['pay/checkout/tok_cancel'] = {
+    ...base, orderNo: 'ORD-C', redirectUrl: 'https://pay.example.invalid/session/1',
+  };
+  api['pay/checkout/tok_cancel/pay'] = {
+    status: 'PAYING', redirectUrl: 'https://pay.example.invalid/session/1', qrCode: null, reference: 'ref_1',
+  };
+  await go('/pay/checkout?token=tok_cancel&cancelled=1');
+  await page.getByText('本次支付已取消，可重新选择支付方式继续支付。', { exact: true }).waitFor();
+  await page.locator('.pay-summary').getByText('订单已取消', { exact: true }).waitFor();
+  const repay = page.getByRole('button', { name: '重新支付', exact: true });
+  await repay.waitFor();
+  await page.getByRole('button', { name: '继续前往支付', exact: true }).waitFor();
+  const attempt = await capture('pay/checkout/tok_cancel/pay', () => repay.click());
+  assert.deepEqual(attempt, { providerId: 7 });
+  await page.waitForURL(origin + '/pay/checkout?token=tok_cancel');
+  await page.getByText('本次支付已取消，可重新选择支付方式继续支付。', { exact: true }).waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: '继续前往支付', exact: true }).waitFor();
+});
+
+test('Checkout hides product navigation for app-defined orders without a return URL', async t => {
+  const { api, page, go } = await fixture(t);
+  const base = {
+    orderNo: 'ORD-A', subject: 'Monthly', description: 'Monthly plan', amountMinor: 1234, currency: 'CNY',
+    status: 'PENDING', providerId: 7, providerName: 'Online', providers: [], redirectUrl: null, qrCode: null,
+    returnMode: 'CENTER_RESULT', state: '', mode: 'APP', returnUrl: '', hasReturnUrl: false,
+  };
+  api['pay/checkout/tok_app'] = { ...base };
+  api['pay/checkout/tok_app/pay'] = {
+    status: 'PAYING', redirectUrl: 'https://pay.example.invalid/app', qrCode: null, reference: 'ref_app',
+  };
+  await go('/pay/checkout?token=tok_app');
+  await page.getByText('ORD-A', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '继续前往支付', exact: true }).waitFor();
+  assert.equal(await page.locator('.pay-page__head').getByRole('button', { name: '返回商品列表', exact: true }).count(), 0);
+  assert.equal(await page.locator('a.pay-layout__brand').count(), 0);
+
+  api['pay/checkout/tok_center'] = {
+    ...base, orderNo: 'ORD-M', status: 'PAYING', mode: 'CENTER',
+    returnUrl: 'https://app.example.invalid/return', hasReturnUrl: true,
+    redirectUrl: 'https://pay.example.invalid/center',
+  };
+  await go('/pay/checkout?token=tok_center');
+  await page.getByText('ORD-M', { exact: true }).waitFor();
+  assert.equal(await page.locator('.pay-page__head').getByRole('button', { name: '返回商品列表', exact: true }).count(), 1);
+
+  api['pay/checkout/tok_app_result/result'] = {
+    status: 'PAID', paid: true, redirectUrl: '', returnMode: 'CENTER_RESULT',
+    paidAt: '2026-12-19T09:00:00Z', notificationPending: false,
+    mode: 'APP', returnUrl: '', hasReturnUrl: false,
+  };
+  await go('/pay/result?token=tok_app_result');
+  await page.getByText('支付成功', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '返回商品列表', exact: true }).count(), 0);
+  assert.equal(await page.locator('a.pay-layout__brand').count(), 0);
+});
+
+test('Checkout hides paying on terminal states while app-defined return URLs keep product navigation hidden', async t => {
+  const { api, page, go } = await fixture(t);
+  const base = {
+    orderNo: 'ORD-1', subject: 'Monthly', description: 'Monthly plan', amountMinor: 1234, currency: 'CNY',
+    status: 'PENDING', providerId: 7, providerName: 'Online', providers: [], redirectUrl: null, qrCode: null,
+    returnMode: 'CENTER_RESULT', state: '', mode: 'CENTER', returnUrl: '', hasReturnUrl: false,
+  };
+  for (const status of ['FAILED', 'EXPIRED', 'CANCELLED']) {
+    const token = `tok_${status.toLowerCase()}`;
+    api[`pay/checkout/${token}`] = { ...base, orderNo: `ORD-${status}`, status };
+    await go(`/pay/checkout?token=${token}`);
+    await page.getByText(`ORD-${status}`, { exact: true }).waitFor();
+    await page.getByText('订单已结束，无法继续支付，请重新下单。', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: '立即支付', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: '重新支付', exact: true }).count(), 0);
+  }
+  api['pay/checkout/tok_cancel_pay'] = { ...base, orderNo: 'ORD-CP', status: 'PAYING' };
+  await go('/pay/checkout?token=tok_cancel_pay&cancelled=1');
+  await page.getByText('ORD-CP', { exact: true }).waitFor();
+  await page.getByText('本次支付已取消，可重新选择支付方式继续支付。', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '重新支付', exact: true }).waitFor();
+  assert.equal(await page.getByText('订单已结束，无法继续支付，请重新下单。', { exact: true }).count(), 0);
+
+  api['pay/checkout/tok_app_return'] = {
+    ...base, orderNo: 'ORD-AR', status: 'PAYING', mode: 'APP',
+    returnUrl: 'https://app.example.invalid/done', hasReturnUrl: true,
+    redirectUrl: 'https://pay.example.invalid/app',
+  };
+  await go('/pay/checkout?token=tok_app_return');
+  await page.getByText('ORD-AR', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '继续前往支付', exact: true }).waitFor();
+  assert.equal(await page.locator('.pay-page__head').getByRole('button', { name: '返回商品列表', exact: true }).count(), 0);
+  assert.equal(await page.locator('a.pay-layout__brand').count(), 0);
+
+  const resultFor = overrides => ({
+    status: 'PAID', paid: true, redirectUrl: '', returnMode: 'CENTER_RESULT',
+    paidAt: '2026-12-19T09:00:00Z', notificationPending: false,
+    mode: 'CENTER', returnUrl: '', hasReturnUrl: false, ...overrides,
+  });
+  api['pay/checkout/tok_app_return/result'] = resultFor({
+    mode: 'APP', returnUrl: 'https://app.example.invalid/done', hasReturnUrl: true,
+  });
+  await go('/pay/result?token=tok_app_return');
+  await page.getByText('支付成功', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '返回商品列表', exact: true }).count(), 0);
+  assert.equal(await page.locator('a.pay-layout__brand').count(), 0);
+
+  api['pay/checkout/tok_center_result/result'] = resultFor();
+  await go('/pay/result?token=tok_center_result');
+  await page.getByText('支付成功', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '返回商品列表', exact: true }).count(), 1);
+});
+
+test('Public payment pages surface invalid checkout URLs and backend errors', async t => {
+  const { api, page, go } = await fixture(t);
+  const provider = { id: 7, name: 'shop', displayName: 'Online', channel: 'Stripe' };
+  const product = {
+    publicId: 'prod_demo', name: 'Monthly', description: 'Monthly plan', amountMinor: 1234,
+    currency: 'CNY', defaultReturnMode: 'CENTER_RESULT', providers: [provider],
+  };
+  api['pay/products'] = [product];
+  api['pay/products/prod_demo'] = product;
+  api['pay/products/prod_demo/orders'] = {
+    orderNo: 'ORD-1', checkoutUrl: '/pay/checkout?token=tok_1', expiresAt: '2026-12-19T09:00:00Z',
+  };
+  await go('/pay/products');
+  await page.getByText('Monthly', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '去支付' }).click();
+  await page.waitForURL(origin + '/pay/product/prod_demo');
+  await page.locator('.n-radio').filter({ hasText: 'Online' }).click();
+  await page.getByRole('button', { name: '立即支付', exact: true }).click();
+  await page.locator('.pay-alert').getByText('支付链接无效或缺失，请联系商户或稍后重试。', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, '/pay/product/prod_demo');
+
+  api['pay/products/prod_demo/orders'] = { orderNo: 'ORD-2', checkoutUrl: '', expiresAt: '2026-12-19T09:00:00Z' };
+  await page.getByRole('button', { name: '立即支付', exact: true }).click();
+  await page.locator('.pay-alert').getByText('支付链接无效或缺失，请联系商户或稍后重试。', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, '/pay/product/prod_demo');
+
+  let failOrder = true;
+  await page.route('**/api/pay/products/prod_demo/orders', route => {
+    if (!failOrder) return route.fallback();
+    return route.fulfill({
+      status: 503, contentType: 'application/json',
+      body: JSON.stringify({ code: 503, message: 'fixture order failure' }),
+    });
+  });
+  await page.getByRole('button', { name: '立即支付', exact: true }).click();
+  await page.locator('.pay-alert').getByText('fixture order failure', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, '/pay/product/prod_demo');
+
+  let failProducts = true;
+  await page.route('**/api/pay/products', route => {
+    if (!failProducts) return route.fallback();
+    return route.fulfill({
+      status: 503, contentType: 'application/json',
+      body: JSON.stringify({ code: 503, message: 'fixture catalog failure' }),
+    });
+  });
+  await go('/pay/products');
+  await page.getByText('支付服务暂不可用', { exact: true }).waitFor();
+  await page.locator('.n-result').getByText('fixture catalog failure', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '重试', exact: true }).count(), 1);
+  failProducts = false;
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.getByText('Monthly', { exact: true }).waitFor();
+
+  let failDetail = true;
+  await page.route('**/api/pay/products/prod_demo', route => {
+    if (!failDetail) return route.fallback();
+    return route.fulfill({
+      status: 503, contentType: 'application/json',
+      body: JSON.stringify({ code: 503, message: 'fixture detail failure' }),
+    });
+  });
+  await go('/pay/product/prod_demo');
+  await page.locator('.n-result').getByText('fixture detail failure', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '重试', exact: true }).count(), 1);
+  failDetail = false;
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.getByText('Monthly', { exact: true }).waitFor();
+  await page.locator('.n-radio').filter({ hasText: 'Online' }).click();
+  failOrder = false;
+  api['pay/products/prod_demo/orders'] = {
+    orderNo: 'ORD-3', checkoutUrl: `${origin}/pay/checkout?token=tok_3`, expiresAt: '2026-12-19T09:00:00Z',
+  };
+  api['pay/checkout/tok_3'] = {
+    orderNo: 'ORD-3', subject: 'Monthly', description: 'Monthly plan', amountMinor: 1234, currency: 'CNY',
+    status: 'PAYING', providerId: 7, providerName: 'Online', providers: [],
+    redirectUrl: 'https://pay.example.invalid/session/3', qrCode: null,
+    returnMode: 'CENTER_RESULT', state: '', mode: 'CENTER', returnUrl: '', hasReturnUrl: false,
+  };
+  await page.getByRole('button', { name: '立即支付', exact: true }).click();
+  await page.waitForURL(origin + '/pay/checkout?token=tok_3');
+  await page.getByText('ORD-3', { exact: true }).waitFor();
+});
+
+test('Checkout and result pages show errors with retry when requests and polling fail', async t => {
+  const { api, page, go } = await fixture(t);
+  const base = {
+    orderNo: 'ORD-1', subject: 'Monthly', description: 'Monthly plan', amountMinor: 1234, currency: 'CNY',
+    status: 'PENDING', providerId: 7, providerName: 'Online', providers: [], redirectUrl: null, qrCode: null,
+    returnMode: 'CENTER_RESULT', state: '', mode: 'CENTER', returnUrl: '', hasReturnUrl: false,
+  };
+  let failLoad = true;
+  await page.route('**/api/pay/checkout/tok_load', route => {
+    if (!failLoad) return route.fallback();
+    return route.fulfill({
+      status: 503, contentType: 'application/json',
+      body: JSON.stringify({ code: 503, message: 'fixture checkout failure' }),
+    });
+  });
+  api['pay/checkout/tok_load'] = {
+    ...base, orderNo: 'ORD-LOAD', status: 'PAYING', redirectUrl: 'https://pay.example.invalid/load',
+  };
+  await go('/pay/checkout?token=tok_load');
+  assert.equal(await page.getByRole('button', { name: '返回商品列表' }).count(), 0);
+  await page.getByText('支付会话无效或已过期', { exact: true }).waitFor();
+  await page.locator('.n-result').getByText('fixture checkout failure', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '重试', exact: true }).count(), 1);
+  failLoad = false;
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.getByText('ORD-LOAD', { exact: true }).waitFor();
+
+  api['pay/checkout/tok_payfail'] = { ...base, orderNo: 'ORD-PF', status: 'PENDING' };
+  await page.route('**/api/pay/checkout/tok_payfail/pay', route => route.fulfill({
+    status: 503, contentType: 'application/json',
+    body: JSON.stringify({ code: 503, message: 'fixture pay failure' }),
+  }));
+  await go('/pay/checkout?token=tok_payfail');
+  await page.getByText('ORD-PF', { exact: true }).waitFor();
+  await page.locator('.pay-alert').getByText('fixture pay failure', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '重试', exact: true }).count(), 1);
+
+  let gone = true;
+  let pollHits = 0;
+  api['pay/checkout/tok_poll'] = {
+    ...base, orderNo: 'ORD-POLL', status: 'PAYING', qrCode: 'https://qr.example.invalid/poll',
+  };
+  api['pay/checkout/tok_poll/result'] = {
+    status: 'PAID', paid: true, redirectUrl: '', returnMode: 'CENTER_RESULT',
+    paidAt: '2026-12-19T09:00:00Z', notificationPending: false,
+    mode: 'CENTER', returnUrl: '', hasReturnUrl: false,
+  };
+  await page.route('**/api/pay/checkout/tok_poll/result', route => {
+    pollHits += 1;
+    if (gone) {
+      return route.fulfill({
+        status: 410, contentType: 'application/json',
+        body: JSON.stringify({ code: 410, message: 'fixture session gone' }),
+      });
+    }
+    return route.fallback();
+  });
+  await go('/pay/checkout?token=tok_poll');
+  await page.getByText('ORD-POLL', { exact: true }).waitFor();
+  await page.locator('.pay-alert').getByText('fixture session gone', { exact: true }).waitFor();
+  const stoppedAt = pollHits;
+  await page.waitForTimeout(2400);
+  assert.equal(pollHits, stoppedAt);
+  gone = false;
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.waitForURL(origin + '/pay/result?token=tok_poll', { timeout: 9000 });
+  await page.getByText('支付成功', { exact: true }).waitFor();
+
+  let resultFail = true;
+  let resultHits = 0;
+  api['pay/checkout/tok_result/result'] = {
+    status: 'PENDING', paid: false, redirectUrl: '', returnMode: 'CENTER_RESULT',
+    paidAt: null, notificationPending: false, mode: 'CENTER', returnUrl: '', hasReturnUrl: false,
+  };
+  await page.route('**/api/pay/checkout/tok_result/result', route => {
+    resultHits += 1;
+    if (resultFail && resultHits >= 2) {
+      return route.fulfill({
+        status: 503, contentType: 'application/json',
+        body: JSON.stringify({ code: 503, message: 'fixture result failure' }),
+      });
+    }
+    return route.fallback();
+  });
+  await go('/pay/result?token=tok_result');
+  await page.getByText('待支付', { exact: true }).waitFor();
+  await page.locator('.pay-alert').getByText('fixture result failure', { exact: true }).waitFor();
+  const resultStopped = resultHits;
+  await page.waitForTimeout(2400);
+  assert.equal(resultHits, resultStopped);
+  api['pay/checkout/tok_result/result'] = {
+    status: 'PAID', paid: true, redirectUrl: '', returnMode: 'CENTER_RESULT',
+    paidAt: '2026-12-19T09:00:00Z', notificationPending: false,
+    mode: 'CENTER', returnUrl: '', hasReturnUrl: false,
+  };
+  resultFail = false;
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.getByText('支付成功', { exact: true }).waitFor();
+
+  let goneHits = 0;
+  await page.route('**/api/pay/checkout/tok_gone/result', route => {
+    goneHits += 1;
+    return route.fulfill({
+      status: 410, contentType: 'application/json',
+      body: JSON.stringify({ code: 410, message: 'fixture result gone' }),
+    });
+  });
+  await go('/pay/result?token=tok_gone');
+  await page.getByText('支付会话无效或已过期', { exact: true }).waitFor();
+  await page.locator('.n-result').getByText('fixture result gone', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '重试', exact: true }).count(), 1);
+  await page.waitForTimeout(2400);
+  assert.equal(goneHits, 1);
+});
+
+test('Offline payment keeps readable provider names in checkout and application editing', async t => {
+  const { api, page, login, go, app } = await fixture(t);
+  const base = {
+    orderNo: 'ORD-1', subject: 'Monthly', description: 'Monthly plan', amountMinor: 1234, currency: 'CNY',
+    status: 'PAYING', providerId: 7, providerName: '', providers: [],
+    redirectUrl: 'https://pay.example.invalid/session', qrCode: null,
+    returnMode: 'CENTER_RESULT', state: '', mode: 'CENTER', returnUrl: '', hasReturnUrl: false,
+  };
+  api['pay/checkout/tok_noname'] = { ...base, orderNo: 'ORD-N' };
+  await go('/pay/checkout?token=tok_noname');
+  await page.getByText('ORD-N', { exact: true }).waitFor();
+  const providerRow = page.locator('.pay-summary__row').filter({ hasText: '支付方式' });
+  await providerRow.waitFor();
+  assert.match(await providerRow.innerText(), /支付方式\s+支付方式/);
+
+  api['pay/checkout/tok_blank_provider'] = {
+    ...base, orderNo: 'ORD-PB', providerId: null, providerName: null,
+    providers: [{ id: 8, name: '', displayName: '', channel: 'Stripe' }], redirectUrl: null,
+  };
+  await go('/pay/checkout?token=tok_blank_provider');
+  await page.getByText('ORD-PB', { exact: true }).waitFor();
+  await page.locator('.pay-provider__name').filter({ hasText: 'Stripe' }).waitFor();
+
+  api['user/info'].paymentEnabled = true;
+  api['system/features'] = [{ ...payment, online: false, ready: false }];
+  api['application/options'].providers = [
+    { id: 7, name: 'shop-offline', displayName: 'Offline Shop', type: 'Payment', subType: 'Stripe', boundApplicationId: 1 },
+    { id: 4, name: 'captcha', type: 'Captcha', subType: 'HCaptcha' },
+  ];
+  app.providerItems = [{ providerId: 7, type: 'Payment', rule: [] }];
+  app.providers = [{ id: 7, name: 'shop-offline', displayName: 'Offline Shop', type: 'Payment', subType: 'Stripe' }];
+  await login('/workspace');
+  await go('/auth-safe/edit-application/1');
+  await page.getByText('提供商与表单', { exact: true }).click();
+  const providerSelect = page.locator('.n-dynamic-input:visible').last().locator('.n-select').first();
+  await providerSelect.getByText('shop-offline', { exact: false }).waitFor();
+  assert.doesNotMatch(await providerSelect.innerText(), /^\s*7\s*$/);
+  await page.getByText('支付中心当前不可用，已绑定的支付提供商仅作只读展示，请刷新页面或稍后重试。', { exact: true }).waitFor();
+
+  api['application/options'].providers = [{ id: 4, name: 'captcha', type: 'Captcha', subType: 'HCaptcha' }];
+  app.providers = [];
+  await go('/auth-safe/edit-application/1');
+  await page.getByText('提供商与表单', { exact: true }).click();
+  const fallbackSelect = page.locator('.n-dynamic-input:visible').last().locator('.n-select').first();
+  await fallbackSelect.getByText('支付方式 #7（支付服务不可用，请刷新后重试）', { exact: true }).waitFor();
+  await page.getByText('支付中心当前不可用，已绑定的支付提供商仅作只读展示，请刷新页面或稍后重试。', { exact: true }).waitFor();
+});
+
+test('Public payment requests omit the admin Authorization header', async t => {
+  const { api, page, login, go, calls } = await fixture(t);
+  await login('/workspace');
+  assert.ok(calls.some(c => !c.key.startsWith('pay/') && c.headers.authorization === 'fixture'));
+  api['pay/products'] = [];
+  await go('/pay/products');
+  await page.getByText('暂无可购买商品', { exact: true }).waitFor();
+  const publicCalls = calls.filter(c => c.key.startsWith('pay/'));
+  assert.ok(publicCalls.length > 0);
+  for (const call of publicCalls) {
+    assert.equal(call.headers.authorization, undefined, `${call.method} ${call.key}`);
+  }
 });
 
 test('Organization admins manage physical subgroups inside their own organization', async t => {
@@ -178,7 +1080,9 @@ test('Organization admins manage virtual groups across subgroups without changin
   assert.deepEqual(await page.locator('tbody .group-name .n-tag').allTextContents(), ['普通', '普通', '普通', '虚拟']);
   assert.equal(await button('添加群组').count(), 0);
   assert.equal(await button('刷新群组链').count(), 0);
-  assert.equal(await button('增加下属').count(), 0);
+  const virtualRow = page.locator('tbody tr').filter({ hasText: '虚拟' });
+  assert.equal(await virtualRow.count(), 1);
+  assert.equal(await virtualRow.getByRole('button', { name: '增加下属' }).count(), 0);
   assert.equal(calls.find(c => c.key === 'virtualgroup/list').url.searchParams.get('rootGroupId'), '7');
   await button('添加虚拟群组').click();
   const modal = page.locator('.n-modal');
@@ -200,7 +1104,7 @@ test('Organization admins manage virtual groups across subgroups without changin
   const created = await capture('virtualgroup', () => button('保存').click());
   assert.deepEqual(created, { id: 0, name: 'Project', rootGroupId: 7, memberIds: ['001', '002'], allowBulkSshKeys: true });
   await modal.waitFor({ state: 'hidden' });
-  await button('编辑').click();
+  await virtualRow.getByRole('button', { name: '编辑' }).click();
   // Bob isn't in the first page of candidates; the saved label must still be available.
   await picker.getByText('Bob (002) · finance', { exact: true }).waitFor();
   assert.equal(await bulk.getAttribute('aria-checked'), 'true');
@@ -213,7 +1117,7 @@ test('Organization admins manage virtual groups across subgroups without changin
   await modal.waitFor({ state: 'hidden' });
   await page.locator('tbody').getByText('team/Renamed', { exact: true }).waitFor();
   api['virtualgroup/list'] = { items: [], total: 0 };
-  await button('删除').click();
+  await virtualRow.getByRole('button', { name: '删除' }).click();
   await Promise.all([
     page.waitForResponse(r => r.request().method() === 'DELETE' && new URL(r.url()).pathname === '/api/virtualGroup'),
     button('确认').click(),

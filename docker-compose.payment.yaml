@@ -1,0 +1,48 @@
+# Optional overlay. The core switch does not start or stop the payment process.
+services:
+    hui-pass:
+        environment:
+            - Modules__Payment__Endpoint=http://payment:8080
+            - Modules__Payment__PublicUrl=${PAYMENT_PUBLIC_URL:-}
+            - Modules__Payment__InternalToken=${PAYMENT_INTERNAL_TOKEN:-}
+            - DataProtection__KeyDirectory=/app/keys
+        networks:
+            - default
+            - payment-internal
+        volumes:
+            - authcenter-keys:/app/keys
+
+    payment:
+        profiles: [payment]
+        environment:
+            Payment__KeyDirectory: /app/keys
+            Payment__InternalToken: ${PAYMENT_INTERNAL_TOKEN:-}
+            TZ: Asia/Shanghai
+        volumes:
+            - payment-keys:/app/keys
+        build:
+            context: ./Modules/Payment
+        networks:
+            - payment-internal
+            - payment-egress
+        env_file:
+            - path: .env.payment
+              required: false
+        cap_drop: [ALL]
+        restart: unless-stopped
+        logging:
+            driver: json-file
+            options:
+                max-size: "10m"
+                max-file: "3"
+        security_opt:
+            - no-new-privileges:true
+
+volumes:
+    payment-keys:
+    authcenter-keys:
+
+networks:
+    payment-egress: {}
+    payment-internal:
+        internal: true

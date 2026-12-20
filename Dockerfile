@@ -3,7 +3,7 @@
 # 此阶段用于在快速模式(默认为调试配置)下从 VS 运行时
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
 WORKDIR /app
-RUN mkdir -p /app/upload && chown app:app /app/upload
+RUN mkdir -p /app/upload /app/keys && chown -R app:app /app/upload /app/keys
 USER app
 EXPOSE 8080
 EXPOSE 8081

@@ -144,6 +144,8 @@ namespace AuthCenter.Models
         public List<LoginMethod> LoginMethods { get; set; } = [];
         public LoginFormSetting LoginFormSetting { get; set; } = default!;
         public List<ProviderItem> ProviderItems { get; set; } = [];
+        // Admin-only binding commands, never part of the public login provider list.
+        [NotMapped] public int? PaymentVersion { get; set; }
         public ApplicationTheme Theme { get; set; } = new ApplicationTheme();
         public Cert? Cert { get; set; }
         [NotMapped]

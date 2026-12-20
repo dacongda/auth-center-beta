@@ -1,4 +1,4 @@
-import type { RouteRecordRaw } from 'vue-router';
+import type { RouteMeta, RouteRecordRaw } from 'vue-router';
 
 import type { MenuRecord } from '@/types/router';
 
@@ -6,6 +6,11 @@ import type { MenuRecord } from '@/types/router';
 export function hasAuthority(authority: string[] | undefined, roles: string[]): boolean {
   if (!authority || authority.length === 0) return true;
   return authority.some((role) => roles.includes(role));
+}
+
+export function canAccess(meta: RouteMeta, roles: string[], paymentReady: boolean): boolean {
+  return hasAuthority(meta.authority, roles)
+    && (meta.feature === undefined || (meta.feature === 'payment' && paymentReady));
 }
 
 /**
@@ -16,15 +21,15 @@ export function hasAuthority(authority: string[] | undefined, roles: string[]): 
  *
  * label 保留 i18n key，由调用方在渲染时翻译。
  */
-export function buildMenus(routes: RouteRecordRaw[], roles: string[]): MenuRecord[] {
+export function buildMenus(routes: RouteRecordRaw[], roles: string[], paymentReady = false): MenuRecord[] {
   const result: MenuRecord[] = [];
 
   for (const route of routes) {
     const meta = route.meta ?? {};
     if (meta.hideInMenu) continue;
-    if (!hasAuthority(meta.authority, roles)) continue;
+    if (!canAccess(meta, roles, paymentReady)) continue;
 
-    const children = route.children ? buildMenus(route.children, roles) : [];
+    const children = route.children ? buildMenus(route.children, roles, paymentReady) : [];
     if (!route.component && children.length === 0) continue;
 
     result.push({
