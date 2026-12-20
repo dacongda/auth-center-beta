@@ -1,6 +1,6 @@
 import { http } from './client';
 
-/** 图形验证码返回结构（captchaImg 为 base64 bmp） */
+/** 图形验证码返回结构（captchaImg 为 base64 png） */
 export interface CaptchaInfo {
   captchaId?: string;
   captchaImg?: string;

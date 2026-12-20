@@ -38,6 +38,13 @@ const captchaImg = ref('');
 const captchaLoading = ref(false);
 const showModal = ref(false);
 
+// 图片按显示高度向后端取图，避免把高分辨率验证码压缩到小尺寸后字迹发糊。
+const CAPTCHA_IMAGE_HEIGHT = 52;
+const captchaInputThemeOverrides = {
+  fontSizeLarge: '18px',
+  heightLarge: `${CAPTCHA_IMAGE_HEIGHT}px`,
+};
+
 // 同页可有多个实例，第三方 SDK 还会记住挂载节点；每次重开用全新的节点与 ID。
 const captchaInstanceId = useId();
 const mountId = ref(captchaInstanceId);
@@ -103,14 +110,17 @@ async function refetchCaptcha(): Promise<void> {
   captchaId.value = '';
   value.value = '';
   try {
-    const info = await getCaptchaApi({ applicationId: props.applicationId });
+    const info = await getCaptchaApi({
+      applicationId: props.applicationId,
+      height: CAPTCHA_IMAGE_HEIGHT,
+    });
     if (current !== attempt) return;
     if (!info?.captchaId || !info.captchaImg) {
       toast.error(t('validation.captchaUnavailable'));
       return;
     }
     captchaId.value = info.captchaId;
-    captchaImg.value = `data:image/bmp;base64,${info.captchaImg}`;
+    captchaImg.value = `data:image/png;base64,${info.captchaImg}`;
   } catch {
     // 请求层已提示，弹窗内保留换图重试入口。
   } finally {
@@ -259,13 +269,21 @@ defineExpose({ refetchCaptcha, showPopupCaptcha });
       @update:show="closePopup"
     >
       <div class="captcha__body">
-        <NFlex v-if="isImageCaptcha" align="center" :wrap="false">
-          <NInput v-model:value="value" :placeholder="placeholder || t('auth.captcha')" />
+        <NFlex v-if="isImageCaptcha" align="center" class="captcha__form" :wrap="false">
+          <NInput
+            v-model:value="value"
+            class="captcha__input"
+            :placeholder="placeholder || t('auth.captcha')"
+            size="large"
+            :theme-overrides="captchaInputThemeOverrides"
+          />
           <img
             v-if="captchaImg"
             class="captcha__image"
             :src="captchaImg"
             :alt="t('auth.captchaRefresh')"
+            :style="{ height: `${CAPTCHA_IMAGE_HEIGHT}px` }"
+            :title="t('auth.captchaRefresh')"
             @click="refetchCaptcha"
           />
           <NButton v-else-if="!captchaLoading" @click="refetchCaptcha">
@@ -320,17 +338,37 @@ defineExpose({ refetchCaptcha, showPopupCaptcha });
 
 .captcha__body {
   display: flex;
-  min-height: 48px;
+  min-height: 52px;
   align-items: center;
   justify-content: center;
   gap: 8px;
 }
 
+.captcha__form {
+  width: 100%;
+}
+
+.captcha__input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
 .captcha__image {
-  height: 34px;
-  max-width: 120px;
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 55%;
+  object-fit: contain;
   border: 1px solid var(--app-border);
-  border-radius: 4px;
+  border-radius: 6px;
+  background: #fff;
   cursor: pointer;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.captcha__image:hover {
+  border-color: var(--app-border-strong);
+  box-shadow: var(--app-shadow-sm);
 }
 </style>
