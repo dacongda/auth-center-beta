@@ -13,7 +13,7 @@ namespace AuthCenter.Controllers
     [ApiController]
     [Route("api/[controller]")]
     [Authorize(Roles = "admin")]
-    public class ApplicationController(AuthCenterDbContext db) : Controller
+    public class ApplicationController(AuthCenterDbContext db, PaymentModule? payment = null) : Controller
     {
         private ManagementScope Scope => ManagementScope.Current(HttpContext);
         private IQueryable<Application> Applications => Scope.Applications(db).AsNoTracking();
@@ -32,6 +32,13 @@ namespace AuthCenter.Controllers
         public async Task<JSONResult> Get(int id)
         {
             var app = await Applications.FirstOrDefaultAsync(app => app.Id == id);
+            if (app != null && Scope.IsPlatform && payment?.Installed == true
+                && await PaymentModule.Latest(db).FirstOrDefaultAsync() is { Enabled: true } feature)
+            {
+                app.PaymentVersion = feature.Version;
+                var bound = await db.PaymentBindings.Where(b => b.ApplicationId == id && b.IsActive).Select(b => b.ProviderId).ToListAsync();
+                app.ProviderItems.AddRange(bound.Select(providerId => new ProviderItem { ProviderId = providerId, Type = "Payment" }));
+            }
             return app is null ? JSONResult.ResponseError("无此应用") : JSONResult.ResponseOk(app);
         }
 
@@ -59,6 +66,9 @@ namespace AuthCenter.Controllers
         public async Task<JSONResult> Options()
         {
             var (certs, providers) = await AvailableReferences();
+            var enabled = Scope.IsPlatform && payment?.Installed == true && await PaymentModule.Latest(db).Select(c => c.Enabled).FirstOrDefaultAsync();
+            if (!enabled) providers = providers.Where(p => p.Type != "Payment");
+            var reserved = PaymentBindingService.Reserved(db);
             // Fetch unique role names per direct group, not the accounts that hold them.
             var memberRoles = await (from user in Scope.Users(db)
                                      where user.GroupId.HasValue && !user.IsForbidden
@@ -73,7 +83,9 @@ namespace AuthCenter.Controllers
                     group => AccountSecurity.BusinessRoles(group.Select(row => row.Role)).Order(StringComparer.Ordinal)),
                 certs = await certs.OrderBy(c => c.Id).Select(c => new { c.Id, c.Name, c.CryptoAlgorithm }).ToListAsync(),
                 providers = await providers.OrderBy(p => p.Id)
-                    .Select(p => new { p.Id, p.Name, p.DisplayName, p.FaviconUrl, p.Type, p.SubType }).ToListAsync()
+                    .Select(p => new { p.Id, p.Name, p.DisplayName, p.FaviconUrl, p.Type, p.SubType,
+                        boundApplicationId = p.Type == "Payment" ? reserved.Where(b => b.ProviderId == p.Id)
+                            .Select(b => (int?)b.ApplicationId).FirstOrDefault() : null }).ToListAsync()
             });
         }
 
@@ -93,6 +105,37 @@ namespace AuthCenter.Controllers
                 return JSONResult.ResponseError("重定向地址必须是完整 HTTP(S) 地址；通配符仅支持站点根路径 /*");
             if (application.SamlRedirects.Any(mapping => !RedirectUriPolicy.IsConcrete(mapping.RedirectUrl)))
                 return JSONResult.ResponseError("SAML 映射须使用具体的 HTTP(S) 回调地址");
+
+            var paymentIds = application.ProviderItems.Where(p => p.Type == "Payment").Select(p => p.ProviderId).Distinct().ToArray();
+            var feature = await PaymentModule.Latest(db).FirstOrDefaultAsync();
+            var paymentFeatureEnabled = scope.IsPlatform && payment?.Installed == true && feature?.Enabled == true;
+            var activePaymentIds = create ? [] : await db.PaymentBindings
+                .Where(b => b.ApplicationId == application.Id && b.IsActive).Select(b => b.ProviderId).ToArrayAsync();
+            var changePayment = paymentFeatureEnabled && !activePaymentIds.Order().SequenceEqual(paymentIds.Order());
+            if (!scope.IsPlatform || !paymentFeatureEnabled)
+            {
+                if (paymentIds.Length > 0 || application.PaymentVersion != null)
+                    return JSONResult.ResponseError("支付服务未启用或无权管理支付配置");
+                changePayment = false;
+            }
+            else if (changePayment)
+            {
+                if (application.PaymentVersion == null || feature!.Version != application.PaymentVersion)
+                    return JSONResult.ResponseError("支付功能状态已变更，请刷新后重试");
+                var addingPayment = paymentIds.Except(activePaymentIds).Any();
+                if (addingPayment && !await payment!.ReadyAsync(HttpContext.RequestAborted))
+                    return JSONResult.ResponseError("支付服务尚未就绪");
+            }
+            if (paymentFeatureEnabled)
+            {
+                var submittedIds = application.ProviderItems.Select(p => p.ProviderId).ToArray();
+                var paymentRows = await db.Provider.Where(p => p.Type == "Payment" && submittedIds.Contains(p.Id))
+                    .Select(p => p.Id).ToListAsync();
+                if (!paymentRows.Order().SequenceEqual(paymentIds.Order()) ||
+                    application.ProviderItems.Any(i => i.Type != "Payment" && paymentIds.Contains(i.ProviderId)))
+                    return JSONResult.ResponseError("支付提供商类型不匹配");
+            }
+            application.ProviderItems.RemoveAll(p => p.Type == "Payment");
 
             // Check the persisted client before looking at the proposed group assignment. A concurrent
             // reassignment must not turn an authorized update into a write to a now-shared client.
@@ -148,7 +191,17 @@ namespace AuthCenter.Controllers
             try
             {
                 await db.SaveChangesAsync();
+                if (changePayment)
+                {
+                    if (await PaymentBindingService.ChangeAsync(db, application.Id, paymentIds) is { } bindingError)
+                        return JSONResult.ResponseError(bindingError);
+                    await db.SaveChangesAsync();
+                }
                 await transaction.CommitAsync();
+            }
+            catch (DbUpdateException ex) when (changePayment && ex.InnerException is Npgsql.PostgresException { ConstraintName: "pk_payment_bindings" })
+            {
+                return JSONResult.ResponseError("支付提供商已绑定其他应用，请刷新后重试");
             }
             catch (DbUpdateException)
             {
@@ -160,9 +213,22 @@ namespace AuthCenter.Controllers
         [HttpDelete(Name = "DeleteApp")]
         public async Task<JSONResult> Delete(int id)
         {
-            var deleted = await Applications.Where(a => a.Id == id && !db.Group.Any(g => g.DefaultApplicationId == a.Id))
-                .ExecuteDeleteAsync();
-            return deleted == 1 ? JSONResult.ResponseOk() : JSONResult.ResponseError("无此应用或应用仍被用作默认应用");
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            var target = Applications.Where(a => a.Id == id && !db.Group.Any(g => g.DefaultApplicationId == a.Id));
+            if (!await target.AnyAsync()) return JSONResult.ResponseError("无此应用或应用仍被用作默认应用");
+            var bindings = db.PaymentBindings.Where(b => b.ApplicationId == id);
+            if (await bindings.AnyAsync(b => b.IsActive)) return JSONResult.ResponseError("请先解除应用的支付提供商绑定");
+            if (await db.PaymentProducts.AnyAsync(p => p.ApplicationId == id)) return JSONResult.ResponseError("支付商品仍引用此应用");
+            if (await PaymentBindingService.OpenOrders(db).AnyAsync(o => o.ApplicationId == id))
+                return JSONResult.ResponseError("应用仍有未结束的支付订单");
+            if (await db.PaymentNotifications.AnyAsync(n => n.ApplicationId == id && n.DeliveredAt == null
+                && n.Attempts < PaymentWebhookDispatcher.MaxAttempts)) return JSONResult.ResponseError("应用仍有待发送的支付通知");
+            if (await db.PaymentTickets.AnyAsync(t => t.ApplicationId == id && t.ExpiresAt > DateTime.UtcNow))
+                return JSONResult.ResponseError("应用仍有未过期的支付票据");
+            await bindings.Where(b => !b.IsActive).ExecuteDeleteAsync();
+            if (await target.ExecuteDeleteAsync() != 1) return JSONResult.ResponseError("应用已变更，请刷新后重试");
+            await transaction.CommitAsync();
+            return JSONResult.ResponseOk();
         }
     }
 }

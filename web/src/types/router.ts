@@ -19,6 +19,7 @@ declare module 'vue-router' {
     hideInMenu?: boolean;
     hideChildrenInMenu?: boolean;
     authority?: string[];
+    feature?: 'payment';
     ignoreAccess?: boolean;
     activeMenu?: string;
     badge?: string;

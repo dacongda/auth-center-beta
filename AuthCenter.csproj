@@ -2,13 +2,14 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <Version>0.1.0</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>4585d552-d62b-4537-8ea4-5aec3a721966</UserSecretsId>
     <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
     <DockerfileContext>.</DockerfileContext>
     <!-- Only the compiled assets in wwwroot belong in the ASP.NET publish output. -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);web/**;ui/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);web/**;ui/**;Modules/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

@@ -11,6 +11,7 @@ import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import {
+  NAlert,
   NButton,
   NCard,
   NCheckbox,
@@ -56,6 +57,7 @@ import {
   resolveLoginConfig,
 } from '@/login-config';
 import { t } from '@/locales';
+import { useFeaturesStore } from '@/stores/features';
 import { usePreferencesStore } from '@/stores/preferences';
 import { useUserStore } from '@/stores/user';
 import { RoleEnum } from '@/types/user';
@@ -83,11 +85,14 @@ const router = useRouter();
 const message = useMessage();
 const preferences = usePreferencesStore();
 const userStore = useUserStore();
+const features = useFeaturesStore();
+const canEditPayment = computed(() => userStore.isPlatformAdmin && features.paymentReady);
 
 const appId = computed(() => (route.params.id ? Number(route.params.id) : null));
 
 const certOptions = ref<Record<string, any>[]>([]);
 const providerOptions = ref<Record<string, any>[]>([]);
+const detailProviders = ref<Record<string, any>[]>([]);
 const groupTree = ref<Group[]>([]);
 const groupRoleOptions = ref<Record<number, string[]>>({});
 const virtualGroups = ref<ApplicationVirtualGroupOption[]>([]);
@@ -190,6 +195,7 @@ watch([appId, retryCount], async ([id], _previous, onCleanup) => {
     if (stale) return;
     groupTree.value = groups;
     providerOptions.value = providers ?? [];
+    detailProviders.value = (detail?.providers ?? []) as Record<string, any>[];
     certOptions.value = certs ?? [];
     virtualGroups.value = (candidates ?? []).filter(
       (group) => userStore.isPlatformAdmin || group.rootGroupId === userStore.managementGroupId,
@@ -371,6 +377,7 @@ async function onSubmit() {
   data.logoUrl = config.brand.logoLight;
   data.logoDarkUrl = config.brand.logoDark;
 
+  if (data.providerItems?.some(item => item.type === 'Payment')) data.paymentVersion ??= features.payment?.version;
   saving.value = true;
   try {
     if (id) await updateApplicationApi(data);
@@ -556,16 +563,62 @@ watch(accessGroupOptions, (options) => {
   }
 });
 
-const providerSelectOptions = computed(() =>
-  providerOptions.value.map((item) => ({
-    disabled: (form.value.providerItems ?? []).some(
-      (pi) => Number(pi.providerId) === Number(item.id),
-    ),
-    label: `${item.name} (${item.type})`,
-    type: item.type,
-    value: Number(item.id),
-  })),
-);
+/** 应用详情中的已绑定提供商可弥补支付离线时 options 缺失的映射。 */
+const knownProviders = computed(() => {
+  const merged = new Map<number, Record<string, any>>();
+  for (const item of [...detailProviders.value, ...providerOptions.value]) {
+    if (item?.id === null || item?.id === undefined) continue;
+    const id = Number(item.id);
+    merged.set(id, { ...merged.get(id), ...item });
+  }
+  return [...merged.values()];
+});
+
+function providerOptionLabel(item: Record<string, any>) {
+  const name = String(item.name || item.displayName || `#${item.id}`);
+  return item.type === 'Payment'
+    ? `${name} (${t('providers.type.Payment')} · ${item.subType})`
+    : `${name} (${item.type})`;
+}
+
+const providerSelectOptions = computed(() => {
+  const selectedIds = new Set((form.value.providerItems ?? []).map(item => Number(item.providerId)));
+  const options = knownProviders.value
+    .filter(item => item.type !== 'Payment' || canEditPayment.value || selectedIds.has(Number(item.id)))
+    .map((item) => {
+      const selected = selectedIds.has(Number(item.id));
+      const paymentReadonly = item.type === 'Payment' && !canEditPayment.value;
+      return {
+        disabled: (item.boundApplicationId != null && item.boundApplicationId !== appId.value)
+          || selected
+          || paymentReadonly,
+        label: providerOptionLabel(item),
+        type: item.type,
+        value: Number(item.id),
+      };
+    });
+  // 已绑定的支付提供商即使在离线/关闭时没有下拉映射，也必须以可读文案展示，不能退回裸数字 ID。
+  for (const item of form.value.providerItems ?? []) {
+    const id = Number(item.providerId);
+    if (!Number.isFinite(id) || options.some(option => option.value === id)) continue;
+    const isPayment = item.type === 'Payment'
+      || knownProviders.value.some(provider => Number(provider.id) === id && provider.type === 'Payment');
+    if (!isPayment) continue;
+    options.push({
+      disabled: true,
+      label: t('applications.form.provider.paymentProviderFallback', { id }),
+      type: 'Payment',
+      value: id,
+    });
+  }
+  return options;
+});
+
+const hasReadonlyPaymentProvider = computed(() => {
+  if (!userStore.isPlatformAdmin || canEditPayment.value) return false;
+  return (form.value.providerItems ?? []).some(item => item.type === 'Payment'
+    || knownProviders.value.some(provider => Number(provider.id) === Number(item.providerId) && provider.type === 'Payment'));
+});
 
 // Provider 规则矩阵与登录方式表含译文，切换语言时需要重建
 const providerRuleMap = computed(() => getProviderRule(t));
@@ -584,7 +637,7 @@ const certSelectOptions = computed(() =>
 );
 
 function findProvider(providerId: null | number) {
-  return providerOptions.value.find(
+  return knownProviders.value.find(
     (item) => Number(item.id) === Number(providerId),
   );
 }
@@ -616,7 +669,7 @@ const previewApplication = computed<ApplicationDetail>(() => {
     logoDarkUrl: loginConfig.value.brand.logoDark,
     loginMethods: (form.value.loginMethods ?? []).filter((item) => Boolean(item.name)),
     providers: providerOptions.value.filter((item) =>
-      ids.has(Number(item.id)),
+      item.type !== 'Payment' && ids.has(Number(item.id)),
     ) as any,
   };
 });
@@ -994,6 +1047,12 @@ const previewApplication = computed<ApplicationDetail>(() => {
                     </template>
                   </NDynamicInput>
                 </NFormItem>
+                <NAlert
+                  v-if="hasReadonlyPaymentProvider" class="payment-offline-hint"
+                  type="warning" :bordered="false"
+                >
+                  {{ t('applications.form.provider.paymentProviderReadonly') }}
+                </NAlert>
               </NTabPane>
 
               <!-- 主题与个性化：登录页外观（逐应用），左表单 + 右实时预览 -->
@@ -1031,5 +1090,8 @@ const previewApplication = computed<ApplicationDetail>(() => {
 }
 .group-roles__row + .group-roles__row {
   border-top: 1px solid var(--app-border);
+}
+.payment-offline-hint {
+  margin-bottom: 12px;
 }
 </style>

@@ -46,6 +46,7 @@ A single ASP.NET Core 10 service hosts the Vue 3 login pages, admin console, and
   - **CAPTCHA**: Built-in image CAPTCHA, hCaptcha, reCAPTCHA v2, Cloudflare Turnstile, Aliyun Captcha, and Tencent TSec.
   - **Email & SMS**: SMTP (MailKit), Twilio, and Tencent Cloud SMS.
   - **File Storage**: Local filesystem or S3-compatible object storage.
+  - **Payment Center**: Optional isolated `payment-v4` process with encrypted provider instances, application-defined and catalog products, temporary checkout tokens, app webhooks/polling, tickets, and admin order tracking. See the [payment module guide](./docs/payment-module.md).
 
 </details>
 
@@ -243,7 +244,7 @@ docker build -t huipass .
 
 ## Status
 
-HuiPass is currently in **Beta**. APIs, configuration options, and database schemas may change between releases. Back up your database before upgrading and evaluate risk before using it in production.
+HuiPass is currently **v0.1** and remains experimental. The payment center is an experimental feature and should be used only in test environments, not for live production payments. APIs, configuration options, and database schemas may change between releases. Back up your database before upgrading and evaluate risk before using it in production.
 
 ## Related Links
 

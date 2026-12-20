@@ -6,7 +6,8 @@ services:
             target: final
         container_name: hui-pass
         restart: always
-        # volumes:
+        volumes:
+            - authcenter-keys:/app/keys
         environment:
             - ConnectionStrings__UserContext=Host=postgres-auth;Username=root;Password=123456;Database=hui_pass
             - ConnectionStrings__RedisContext=redis-auth:6379
@@ -44,3 +45,6 @@ services:
             driver: "json-file"
             options:
                 max-size: "20m"
+
+volumes:
+    authcenter-keys:

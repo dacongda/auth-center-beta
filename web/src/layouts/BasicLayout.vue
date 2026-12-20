@@ -1,12 +1,14 @@
 <script lang="ts" setup>
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { NButton } from 'naive-ui';
 
 import AppIcon from '@/components/AppIcon.vue';
 import { findActiveMenuKey, useMenu } from '@/composables/use-menu';
+import { useFeaturesStore } from '@/stores/features';
 import { usePreferencesStore } from '@/stores/preferences';
+import { useUserStore } from '@/stores/user';
 
 import AppBreadcrumb from './components/AppBreadcrumb.vue';
 import AppLocaleSwitch from './components/AppLocaleSwitch.vue';
@@ -27,6 +29,15 @@ const preferences = usePreferencesStore();
 const route = useRoute();
 const router = useRouter();
 
+// 仅在控制台根据提示异步发现入口；不阻塞登录、协议跳转或工作台。
+onMounted(() => {
+  const user = useUserStore();
+  if (user.isPlatformAdmin && user.userInfo?.paymentEnabled === true
+    && !['SystemFeatures', 'Payment', 'Forbidden'].includes(String(route.name))) {
+    void useFeaturesStore().refresh();
+  }
+});
+
 const collapsed = ref(false);
 const isSidebar = computed(() => preferences.state.app.layout === 'sidebar-nav');
 
@@ -36,7 +47,7 @@ const activeKey = computed(() =>
 
 async function onSelect(path: string) {
   if (path && path !== route.path) {
-    await router.push(path);
+    await router.push({ path, force: path.startsWith('/payment/') });
   }
 }
 </script>

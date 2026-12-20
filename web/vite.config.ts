@@ -49,6 +49,8 @@ export default defineConfig(({ mode }) => {
             // naive-ui 不单独收成一个 chunk：否则登录页（公开页）会被迫下载全站用到的
             // 所有 naive 组件（~1.1MB）。交给 rollup 按使用方拆分后，登录页只带自己用到的部分。
             if (id.includes('naive-ui')) return;
+            // 二维码库只在公开收银台展示二维码时按需加载，不能并入首屏公共 vendor。
+            if (id.includes('/qrcode/') || id.includes('/dijkstrajs/')) return;
             if (
               id.includes('/vue/')
               || id.includes('vue-router')

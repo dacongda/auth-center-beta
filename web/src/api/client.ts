@@ -50,6 +50,27 @@ export function setUnauthorizedHandler(handler: () => void): void {
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
 
+/**
+ * 公开收银台接口（/pay/*，含相对与绝对 URL）不使用管理端凭据。
+ * 同浏览器已登录管理员时，避免公开页面额外触发后端会话/权限查询。
+ */
+export function isPublicPayUrl(config: AxiosRequestConfig): boolean {
+  const raw = (config.url ?? '').trim();
+  if (!raw) return false;
+  let pathname: string;
+  try {
+    if (/^[a-z][a-z\d+\-.]*:/i.test(raw) || raw.startsWith('//')) {
+      pathname = new URL(raw, 'http://localhost').pathname;
+    } else {
+      const base = (config.baseURL ?? '').replace(/\/+$/, '');
+      pathname = new URL(`${base}/${raw.replace(/^\/+/, '')}`, 'http://localhost').pathname;
+    }
+  } catch {
+    return false;
+  }
+  return /(?:^|\/)pay(?:\/|$)/i.test(pathname);
+}
+
 function createClient(baseURL: string): AxiosInstance {
   const instance = axios.create({
     baseURL,
@@ -59,6 +80,7 @@ function createClient(baseURL: string): AxiosInstance {
   });
 
   instance.interceptors.request.use((config) => {
+    if (isPublicPayUrl(config)) return config;
     const accessStore = useAccessStore();
     if (accessStore.accessToken) {
       config.headers.Authorization = accessStore.accessToken;
@@ -83,6 +105,7 @@ function createClient(baseURL: string): AxiosInstance {
       return body as never;
     },
     (error: AxiosError<{ code?: number; message?: string; error?: string }>) => {
+      if (axios.isCancel(error)) return Promise.reject(error);
       const status = error.response?.status ?? -1;
 
       if (status === 401) {

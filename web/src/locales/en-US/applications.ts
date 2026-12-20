@@ -82,8 +82,10 @@ const enUS: typeof zhCN = {
       provider: {
         loginMethodPlaceholder: 'Select a login method',
         loginMethods: 'Login methods',
-        providerList: 'Identity providers',
-        providerPlaceholder: 'Select an identity provider',
+        paymentProviderFallback: 'Payment method #{id} (payment service unavailable, refresh to retry)',
+        paymentProviderReadonly: 'The payment center is unavailable. Bound payment providers are shown read-only; refresh the page or try again later.',
+        providerList: 'Providers',
+        providerPlaceholder: 'Select a provider',
         ruleNotRequired: 'No rule required',
         rulePlaceholder: 'Select a rule',
         typePlaceholder: 'Type',

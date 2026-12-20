@@ -19,29 +19,31 @@ namespace AuthCenter.Controllers
     public class ProviderController(AuthCenterDbContext authCenterDbContext) : Controller
     {
         private readonly AuthCenterDbContext _authCenterDbContext = authCenterDbContext;
+        private IQueryable<Provider> VisibleProviders => _authCenterDbContext.Provider.Where(p => p.Type != "Payment");
 
         [HttpGet("list", Name = "GetProviderList")]
         public JSONResult List(int? page, int? pageSize)
         {
+            var visible = VisibleProviders;
             if (page is not null && pageSize is not null)
             {
-                var providerPageList = _authCenterDbContext.Provider
+                var providerPageList = visible
                     .Select(p => new { p.Id, p.Name, p.DisplayName, p.FaviconUrl, p.Type, p.SubType })
                     .OrderBy(e => e.Id)
                     .Skip((int)((page - 1) * pageSize))
                     .Take((int)pageSize).ToList();
-                var count = _authCenterDbContext.Provider.Count();
+                var count = visible.Count();
                 return JSONResult.ResponseList(providerPageList, count);
             }
 
-            var providerList = _authCenterDbContext.Provider.Select(p => new { p.Id, p.Name, p.DisplayName, p.FaviconUrl, p.Type, p.SubType }).ToList();
+            var providerList = visible.Select(p => new { p.Id, p.Name, p.DisplayName, p.FaviconUrl, p.Type, p.SubType }).ToList();
             return JSONResult.ResponseOk(providerList);
         }
 
         [HttpGet(Name = "GetProvider")]
         public JSONResult Get(int id)
         {
-            var provider = _authCenterDbContext.Provider.AsNoTracking().Where(p => p.Id == id)
+            var provider = VisibleProviders.AsNoTracking().Where(p => p.Id == id)
                 .Select(p => new
                 {
                     p.Id, p.CreatedAt, p.UpdatedAt, p.Name, p.DisplayName, p.Type, p.SubType, p.FaviconUrl,
@@ -60,7 +62,7 @@ namespace AuthCenter.Controllers
         [HttpPost(Name = "AddProvider")]
         public JSONResult Add(Provider provider)
         {
-
+            if (IsPayment(provider)) return JSONResult.ResponseError("请在支付中心管理支付提供商");
             _authCenterDbContext.Add(provider);
             var ok = _authCenterDbContext.SaveChanges();
             return JSONResult.ResponseOk();
@@ -70,8 +72,9 @@ namespace AuthCenter.Controllers
         public JSONResult Upadte(Provider provider)
         {
 
-            var saved = _authCenterDbContext.Provider.AsNoTracking().SingleOrDefault(p => p.Id == provider.Id);
+            var saved = VisibleProviders.AsNoTracking().SingleOrDefault(p => p.Id == provider.Id);
             if (saved == null) return JSONResult.ResponseError("无此提供商");
+            if (IsPayment(provider)) return JSONResult.ResponseError("请在支付中心管理支付提供商");
             var keepSecret = string.IsNullOrWhiteSpace(provider.ClientSecret) &&
                 saved.Type == provider.Type && saved.SubType == provider.SubType;
             if (keepSecret && !CanReuseSecret(saved, provider)) return JSONResult.ResponseError(SecretRequired);
@@ -86,15 +89,16 @@ namespace AuthCenter.Controllers
         [HttpDelete(Name = "DeleteProvider")]
         public JSONResult Delete(int id)
         {
-            var effected = _authCenterDbContext.Provider.Where(c => c.Id == id).ExecuteDelete();
+            var effected = VisibleProviders.Where(c => c.Id == id).ExecuteDelete();
             if (effected == 0)
             {
-                return JSONResult.ResponseError("删除失败");
+                return JSONResult.ResponseError("删除失败，请确认提供商未绑定应用");
             }
 
             return JSONResult.ResponseOk();
         }
 
+        private static bool IsPayment(Provider provider) => string.Equals(provider.Type?.Trim(), PaymentModule.Key, StringComparison.OrdinalIgnoreCase);
         private const string SecretRequired = "服务连接配置已变更，请重新输入密钥";
 
         // 防止通过修改服务地址将已保存的密钥发送到其他服务器。

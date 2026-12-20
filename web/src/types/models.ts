@@ -178,6 +178,7 @@ export interface ApplicationDetail extends BaseModel {
   loginMethods?: LoginMethod[];
   loginFormSetting?: LoginFormSetting | null;
   providerItems?: ProviderItem[];
+  paymentVersion?: number;
   theme?: ApplicationTheme | null;
   cert?: Cert | null;
   providers?: Provider[];
