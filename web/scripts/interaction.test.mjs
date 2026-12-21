@@ -1438,6 +1438,19 @@ test('Passkey device selection restores the original page, including query and h
   assert.equal(calls.findLast(c => c.key === 'group/getgroupwithapplication').url.searchParams.get('groupName'), 'department');
 });
 
+test('The root URL serves the login page directly and still redirects signed-in users home', async t => {
+  const { go, page, usePasskey } = await fixture(t);
+  await go('/');
+  await page.locator('.login__tabs').waitFor();
+  assert.equal(new URL(page.url()).pathname, '/');
+
+  await usePasskey();
+  await page.waitForURL(origin + '/workspace', { waitUntil: 'networkidle' });
+
+  await go('/');
+  await page.waitForURL(origin + '/workspace', { waitUntil: 'networkidle' });
+});
+
 test('Menu sign-out after a reload returns a subgroup member to the original organization', async t => {
   const { api, calls, go, page, usePasskey } = await fixture(t);
   api['auth/logout'] = {};

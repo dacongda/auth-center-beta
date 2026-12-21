@@ -33,6 +33,8 @@ export const authRoutes: RouteRecordRaw[] = [
     redirect: '/auth/login',
     children: [
       {
+        // 根地址与登录页共用同一页面（别名在 routes/index.ts 的排序中优先生效）。
+        alias: '/',
         component: () => import('@/views/_core/authentication/login.vue'),
         meta: { ignoreAccess: true, title: 'page.login' },
         name: 'Login',

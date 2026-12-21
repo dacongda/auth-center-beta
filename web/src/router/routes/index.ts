@@ -51,8 +51,10 @@ export const rootRoute: RouteRecordRaw = {
 };
 
 export const routes: RouteRecordRaw[] = [
-  rootRoute,
+  // 登录页声明了根路径别名 `/`，必须先于主布局根路由注册，
+  // 这样访问 `/` 时直接渲染登录页，而不是落入主布局后再跳转到 `/auth/login`。
   ...authRoutes,
+  rootRoute,
   ...payRoutes,
   notFoundRoute,
 ];
