@@ -30,7 +30,7 @@ export function toGroupTreeOptions(groups: Group[], virtualRoot = false, byRoot?
       children.push({ id: virtual.id, name: virtual.name, parentId: id, isVirtual: true });
     }
     return {
-      id, name: group.name, parentId: group.parentId, parentChain: group.parentChain,
+      id, name: group.name, displayName: group.displayName, parentId: group.parentId, parentChain: group.parentChain,
       children: children.length ? children : undefined,
     };
   });

@@ -1742,25 +1742,29 @@ test('User tree shows virtual-only children without offering them as physical im
 test('User rows show virtual groups separately and export all names without reading individual memberships', async t => {
   const { api, login, page, calls, button } = await fixture(t);
   organization(api);
+  api['group/getgrouptree'][0].children[0].displayName = '运维部';
   api['virtualgroup/list'] = { items: [{ id: 17, name: 'Review', rootGroupId: 7, virtualParentChain: 'team/Review' }], total: 1 };
   api['user/list'] = { total: 2, items: [
-    { id: '001', name: 'Alice', groupName: 'ops', virtualGroupNames: ['Review', 'QA', 'Accounting'], virtualGroupIds: ['not-exported'] },
-    { id: '002', name: 'Bob', groupName: 'ops', virtualGroupNames: [] },
+    { id: '001', name: 'Alice', groupId: 8, groupName: 'ops', virtualGroupNames: ['Review', 'QA', 'Accounting'], virtualGroupIds: ['not-exported'] },
+    { id: '002', name: 'Bob', groupId: 7, groupName: 'team', virtualGroupNames: [] },
   ] };
   await login('/management/user');
   const table = page.locator('.app-table');
   await page.locator('.user-page__tree').getByText('Review', { exact: true }).waitFor();
+  await page.locator('.user-page__tree').getByText('运维部', { exact: true }).waitFor();
   assert.equal(calls.find(c => c.key === 'virtualgroup/list').url.searchParams.get('rootGroupId'), '7');
   await table.getByText('虚拟群组', { exact: true }).waitFor();
   const alice = table.getByRole('row').filter({ hasText: 'Alice' });
-  await alice.getByText('ops', { exact: true }).waitFor();
+  await alice.getByText('运维部', { exact: true }).waitFor();
   await alice.getByText('Review', { exact: true }).waitFor();
   await alice.getByText('QA', { exact: true }).waitFor();
   await table.getByRole('row').filter({ hasText: 'Bob' }).getByText('—', { exact: true }).waitFor();
+  await table.getByRole('row').filter({ hasText: 'Bob' }).getByText('team', { exact: true }).waitFor();
   await alice.getByRole('button', { name: '+1' }).click();
   await page.getByText('Accounting', { exact: true }).waitFor();
   const [file] = await Promise.all([page.waitForEvent('download'), button('导出当前页 CSV').click()]);
   const csv = await readFile(await file.path(), 'utf8');
+  assert.match(csv, /"运维部"/);
   assert.match(csv, /"虚拟群组"/);
   assert.match(csv, /"Review; QA; Accounting"/);
   assert.doesNotMatch(csv, /not-exported/);

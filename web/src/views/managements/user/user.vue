@@ -51,6 +51,13 @@ const { data, loading, pagination, reload, query, handleSorter } = useTable<User
   }),
 });
 
+const groupLabels = computed(() => new Map(flattenGroups(rawGroups.value)
+  .map((group) => [group.id, group.displayName?.trim() || group.name])));
+const userRows = computed(() => data.value.map((row) => ({
+  ...row,
+  groupName: row.groupId == null ? row.groupName : groupLabels.value.get(row.groupId) || row.groupName,
+})));
+
 const columns = computed(() =>
   getUserColumns({
     t,
@@ -78,7 +85,7 @@ async function loadGroupTree(): Promise<void> {
 
 function renderGroupLabel({ option }: { option: TreeOption }) {
   const name = String(option.name);
-  if (!option.isVirtual) return name;
+  if (!option.isVirtual) return (typeof option.displayName === 'string' && option.displayName.trim()) || name;
   return [
     h(NTag, { bordered: false, size: 'tiny', type: 'warning', style: 'margin-right: 6px' }, () => t('groups.list.virtual')),
     h('span', name),
@@ -268,7 +275,7 @@ onMounted(() => {
         <div class="user-page__main">
           <AppTable
             :columns="columns"
-            :data="data"
+            :data="userRows"
             :loading="loading"
             :pagination="pagination"
             :title="t('common.dataList')"
