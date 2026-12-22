@@ -23,6 +23,10 @@ curl --user "$CLIENT_ID" "$BASE_URL/api/groups/42/ssh-keys?limit=100"
 
 成功时 `data.items` 为公钥列表，每项包含 `id`、`userId`、`publicKey` 和 `fingerprint`。若 `data.nextAfterId` 有值，将其作为下一页的 `afterId` 并保留其他查询条件；否则即为最后一页。`limit` 默认 100，最大 200。应用未获群组授权或群组不允许批量读取时返回 HTTP 403。已授权范围内，无匹配公钥返回空列表。
 
+## 读取成员信息（只读）
+
+已获群组授权且该群组开启批量读取的应用，可调用 `GET /api/groups/{groupId}/users` 获取群组内**未禁用**成员的最小资料，仅返回 `id`、`name`、`email`。授权范围与批量 SSH 公钥读取完全相同；不支持按 `userId` 跳过批量开关。分页参数为 `offset`（默认 0）和 `limit`（默认 100，最大 200）；响应 `data.items` 为成员数组，`data.nextOffset` 有值时作为下一页的 `offset`，否则即为最后一页。不会返回手机号、角色、密码、公钥或其他资料。应用身份验证、群组授权范围及未开启批量读取时的 403 行为与公钥接口一致。
+
 ## 用户自己的密钥
 
 以下接口使用已有的用户登录会话，不接受应用凭据或代办用户 ID：

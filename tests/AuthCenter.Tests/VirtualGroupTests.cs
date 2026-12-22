@@ -442,4 +442,51 @@ public class VirtualGroupTests
         Assert.Equal(new[] { 11 }, stored.GroupIds);
         Assert.Equal(11, Assert.Single(stored.GroupRoleRules!).GroupId);
     });
+
+    [PostgresFact]
+    public Task Group_member_metadata_is_exact_opt_in_and_limited_to_id_name_email() => InSchema(async db =>
+    {
+        var users = await Seed(db);
+        foreach (var (id, email) in new[] { ("manager", "manager@example.test"), ("alice", "alice@example.test"),
+                     ("bob", "bob@example.test"), ("other", "other@example.test") })
+            (await db.User.SingleAsync(u => u.Id == id)).Email = email;
+        (await db.User.SingleAsync(u => u.Id == "alice")).Phone = "13800000000";
+        await db.SaveChangesAsync();
+        var groups = new VirtualGroupController(db) { ControllerContext = ConsoleFor(users["admin"]) };
+        Assert.Equal(0, (await groups.Add(new(0, "project", 10, ["alice", "bob"]))).code);
+        var project = await db.VirtualGroups.Where(g => g.Name == "project").Select(g => g.Id).SingleAsync();
+        var app = SshClient(db, new Application { VirtualGroupIds = [project] });
+        var regular = SshClient(db, new Application { GroupIds = [10] });
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await app.ReadGroupUsers(project)).StatusCode);
+        Assert.Equal(0, (await groups.Update(new(project, "project", 10, ["alice", "bob"], true))).code);
+
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await regular.ReadGroupUsers(project)).StatusCode);
+        var first = KeyPage(await app.ReadGroupUsers(project, 0, 1));
+        Assert.Single(first.GetProperty("items").EnumerateArray());
+        Assert.Equal(1, first.GetProperty("nextOffset").GetInt32());
+        var paged = await app.ReadGroupUsers(project, 1, 1);
+        Assert.Equal(200, Assert.IsType<OkObjectResult>(paged).StatusCode);
+        var second = KeyPage(paged);
+        var items = first.GetProperty("items").EnumerateArray().Concat(second.GetProperty("items").EnumerateArray()).ToList();
+        Assert.Equal(new[] { "alice", "bob" }, items.Select(item => item.GetProperty("id").GetString()));
+        Assert.All(items, item =>
+        {
+            Assert.Equal(new[] { "email", "id", "name" }, item.EnumerateObject().Select(p => p.Name).Order());
+            Assert.DoesNotContain("phone", item.GetRawText());
+            Assert.DoesNotContain("password", item.GetRawText());
+            Assert.DoesNotContain("role", item.GetRawText());
+        });
+        Assert.Equal("alice@example.test", items[0].GetProperty("email").GetString());
+        Assert.DoesNotContain("manager", first.GetRawText());
+        Assert.DoesNotContain("other", second.GetRawText());
+
+        await db.User.Where(u => u.Id == "alice").ExecuteUpdateAsync(s => s.SetProperty(u => u.IsForbidden, true));
+        var afterDisable = KeyPage(await app.ReadGroupUsers(project));
+        Assert.Equal("bob", Assert.Single(afterDisable.GetProperty("items").EnumerateArray()).GetProperty("id").GetString());
+
+        await db.Group.Where(g => g.Id == 10 || g.Id == 12).ExecuteUpdateAsync(s => s.SetProperty(g => g.AllowBulkSshKeys, true));
+        var physical = KeyPage(await regular.ReadGroupUsers(10));
+        Assert.Equal(new[] { "bob", "manager" },
+            physical.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("id").GetString()).Order());
+    });
 }

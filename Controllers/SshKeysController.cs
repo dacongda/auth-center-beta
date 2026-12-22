@@ -119,6 +119,59 @@ public class SshKeysController(AuthCenterDbContext db) : ControllerBase
         return Ok(JSONResult.ResponseOk(new { items = keys, nextAfterId }));
     }
 
+    [HttpGet("api/groups/{groupId:int}/users")]
+    [Authorize(AuthenticationSchemes = BasicAuthorizationHandler.BasicSchemeName, Roles = "app")]
+    public async Task<IActionResult> ReadGroupUsers(int groupId, [FromQuery] int offset = 0,
+        [FromQuery] int limit = 100, CancellationToken ct = default)
+    {
+        if (HttpContext.Items["application"] is not Application app)
+            return StatusCode(403, JSONResult.ResponseError("应用无权访问此群组"));
+
+        IQueryable<User> members;
+        bool allowBulk;
+        if (app.VirtualGroupIds.Contains(groupId))
+        {
+            // Virtual grants are exact; a stale membership must not expose another organization's users.
+            var group = await db.VirtualGroups
+                .Where(g => g.Id == groupId && !g.RootGroup.IsVirtual && g.RootGroup.ParentId == 0)
+                .Select(g => new { g.RootGroupId, g.AllowBulkSshKeys }).SingleOrDefaultAsync(ct);
+            if (group is null) return NotFound(JSONResult.ResponseError("虚拟群组不存在"));
+            allowBulk = group.AllowBulkSshKeys;
+            members = GroupHierarchy.OrganizationUsers(db, group.RootGroupId)
+                .Where(u => u.VirtualGroupIds.Contains(groupId));
+        }
+        else
+        {
+            if (app.GroupIds.Length == 0 || (!app.GroupIds.Contains(groupId) && !await GroupTree(app.GroupIds, false).ContainsAsync(groupId, ct)))
+                return StatusCode(403, JSONResult.ResponseError("应用无权访问此群组"));
+            var policy = await db.PhysicalGroups.Where(g => g.Id == groupId).Select(g => (bool?)g.AllowBulkSshKeys).SingleOrDefaultAsync(ct);
+            if (policy is null) return NotFound(JSONResult.ResponseError("群组不存在"));
+            allowBulk = policy.Value;
+            var ids = GroupTree([groupId], true);
+            members = db.User.Where(u => u.GroupId.HasValue && ids.Contains(u.GroupId.Value));
+        }
+
+        // Reading member metadata in bulk is opt-in for the same group setting that controls
+        // bulk SSH public key sharing. Disabled accounts are never returned.
+        if (!allowBulk) return StatusCode(403, JSONResult.ResponseError("此群组未开启批量读取"));
+        if (offset < 0 || limit is < 1 or > 200)
+            return BadRequest(JSONResult.ResponseError("分页参数无效"));
+
+        var users = await members.AsNoTracking()
+            .Where(u => !u.IsForbidden)
+            .OrderBy(u => u.Id)
+            .Skip(offset).Take(limit + 1)
+            .Select(u => new { id = u.Id, name = u.Name, email = u.Email })
+            .ToListAsync(ct);
+        int? nextOffset = null;
+        if (users.Count > limit)
+        {
+            users.RemoveAt(limit);
+            nextOffset = offset + limit;
+        }
+        return Ok(JSONResult.ResponseOk(new { items = users, nextOffset }));
+    }
+
     // Follow actual parent IDs (not cached path strings). A bulk opt-out stops that branch.
     private IQueryable<int> GroupTree(int[] roots, bool bulkOnly) => db.Database.SqlQuery<int>($"""
         WITH RECURSIVE permitted(id) AS (
