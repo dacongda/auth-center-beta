@@ -361,4 +361,85 @@ public class VirtualGroupTests
         await db.SaveChangesAsync();
         Assert.NotEqual(0, (await apps.Get(app.Id)).code);
     });
+
+    [PostgresFact]
+    public Task Stale_group_references_do_not_hide_virtual_only_apps_or_block_saves() => InSchema(async db =>
+    {
+        var users = await Seed(db);
+        var groups = new VirtualGroupController(db) { ControllerContext = ConsoleFor(users["admin"]) };
+        Assert.Equal(0, (await groups.Add(new(0, "project", 10, ["alice"]))).code);
+        var project = await db.VirtualGroups.Where(g => g.Name == "project").Select(g => g.Id).SingleAsync();
+        var managerApps = new ApplicationController(db) { ControllerContext = ConsoleFor(users["manager"]) };
+        var app = new Application
+        {
+            Name = "legacy", ClientId = "legacy-client", ClientSecret = "secret", CertId = 1,
+            LoginFormSetting = new(), LoginMethods = [new("password", "")], Scopes = ["openid"],
+            VirtualGroupIds = [project]
+        };
+        Assert.Equal(0, (await managerApps.Add(app)).code);
+        var id = app.Id;
+        await db.Database.ExecuteSqlAsync($"UPDATE application SET group_ids = ARRAY[9999] WHERE id = {id}");
+        db.ChangeTracker.Clear();
+        var manager = await db.User.AsNoTracking().Include(u => u.Group).SingleAsync(u => u.Id == "manager");
+        var platform = await db.User.AsNoTracking().Include(u => u.Group).SingleAsync(u => u.Id == "admin");
+        managerApps.ControllerContext = ConsoleFor(manager);
+
+        var listed = JsonSerializer.SerializeToElement((await managerApps.List(1, 10)).data, JsonSerializerOptions.Web);
+        Assert.Equal(1, listed.GetProperty("total").GetInt32());
+        Assert.Equal(0, (await managerApps.Get(id)).code);
+        var loaded = JsonSerializer.Deserialize<Application>(
+            JsonSerializer.Serialize((await managerApps.Get(id)).data, JsonSerializerOptions.Web), JsonSerializerOptions.Web)!;
+        Assert.Equal(new[] { 9999 }, loaded.GroupIds);
+        Assert.Equal(new[] { project }, loaded.VirtualGroupIds);
+        Assert.Equal(0, (await managerApps.Update(loaded)).code);
+        var stored = await db.Application.AsNoTracking().SingleAsync(a => a.Id == id);
+        Assert.Empty(stored.GroupIds);
+        Assert.Equal(new[] { project }, stored.VirtualGroupIds);
+
+        // Platform (built-in) administrators must also be able to save a legacy row containing
+        // a removed group ID; the dead ID is removed instead of rejecting the entire edit.
+        db.Application.Add(new Application
+        {
+            Name = "platform-legacy", ClientId = "platform-legacy", ClientSecret = "secret", CertId = 1,
+            LoginFormSetting = new(), LoginMethods = [new("password", "")], Scopes = ["openid"],
+            GroupIds = [9998], VirtualGroupIds = [project]
+        });
+        await db.SaveChangesAsync();
+        var legacyId = await db.Application.Where(a => a.ClientId == "platform-legacy").Select(a => a.Id).SingleAsync();
+        db.ChangeTracker.Clear();
+        var platformApps = new ApplicationController(db) { ControllerContext = ConsoleFor(platform) };
+        var legacy = JsonSerializer.Deserialize<Application>(
+            JsonSerializer.Serialize((await platformApps.Get(legacyId)).data, JsonSerializerOptions.Web), JsonSerializerOptions.Web)!;
+        Assert.Equal(new[] { 9998 }, legacy.GroupIds);
+        Assert.Equal(0, (await platformApps.Update(legacy)).code);
+        stored = await db.Application.AsNoTracking().SingleAsync(a => a.Id == legacyId);
+        Assert.Empty(stored.GroupIds);
+        Assert.Equal(new[] { project }, stored.VirtualGroupIds);
+    });
+
+    [PostgresFact]
+    public Task Deleting_a_physical_group_removes_application_grants_and_role_rules() => InSchema(async db =>
+    {
+        var users = await Seed(db);
+        db.Group.Add(new Group
+        {
+            Id = 13, Name = "temporary", DisplayName = "temporary", ParentId = 10, TopId = 10,
+            ParentChain = "org-a/temporary"
+        });
+        db.Application.Add(new Application
+        {
+            Name = "cleanup", ClientId = "cleanup-client", ClientSecret = "secret", CertId = 1,
+            LoginFormSetting = new(), LoginMethods = [new("password", "")], Scopes = ["openid"],
+            GroupIds = [11, 13],
+            GroupRoleRules = [new() { GroupId = 11, Roles = ["user"] }, new() { GroupId = 13, Roles = ["user"] }]
+        });
+        await db.SaveChangesAsync();
+        var appId = await db.Application.Where(a => a.ClientId == "cleanup-client").Select(a => a.Id).SingleAsync();
+        db.ChangeTracker.Clear();
+        var groups = new GroupController(db) { ControllerContext = ConsoleFor(users["admin"]) };
+        Assert.Equal(0, groups.Delete(13).code);
+        var stored = await db.Application.AsNoTracking().SingleAsync(a => a.Id == appId);
+        Assert.Equal(new[] { 11 }, stored.GroupIds);
+        Assert.Equal(11, Assert.Single(stored.GroupRoleRules!).GroupId);
+    });
 }

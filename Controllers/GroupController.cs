@@ -225,6 +225,15 @@ namespace AuthCenter.Controllers
             if (_authCenterDbContext.VirtualGroups.Any(v => v.RootGroupId == id)) return JSONResult.ResponseError("请先处理虚拟群组");
             if (_authCenterDbContext.User.Any(u => u.GroupId == id)) return JSONResult.ResponseError("请先处理归属用户");
 
+            // Deleting a group revokes its access; remove the dead ID from applications so it
+            // cannot later hide the app from organization administrators or block a save.
+            foreach (var application in _authCenterDbContext.Application.Where(a => a.GroupIds.Contains(id)).ToList())
+            {
+                application.GroupIds = application.GroupIds.Where(groupId => groupId != id).ToArray();
+                if (application.GroupRoleRules is not null)
+                    application.GroupRoleRules = application.GroupRoleRules.Where(rule => rule.GroupId != id).ToList();
+                application.UpdatedAt = DateTime.UtcNow;
+            }
             _authCenterDbContext.Group.Remove(group);
             _authCenterDbContext.SaveChanges();
             transaction.Commit();

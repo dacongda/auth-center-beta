@@ -78,8 +78,14 @@ public sealed class ManagementScope
         var ids = ManagedIds(db);
         // Login authorization is not ownership. A shared client (including its secret) is platform-only.
         var virtualIds = VirtualGroups(db).Select(g => g.Id);
-        return db.Application.Where(app => (app.GroupIds.Length > 0 || app.VirtualGroupIds.Length > 0)
-            && app.GroupIds.All(id => ids.Contains(id)) && app.VirtualGroupIds.All(id => virtualIds.Contains(id))
+        // Group references left behind by deleted groups no longer confer access. Ignore such
+        // historical IDs when deciding visibility so they cannot hide an app or block an edit;
+        // every still-existing physical and virtual grant must remain inside this organization.
+        return db.Application.Where(app =>
+            (db.PhysicalGroups.Any(g => app.GroupIds.Contains(g.Id))
+                || db.VirtualGroups.Any(g => app.VirtualGroupIds.Contains(g.Id)))
+            && !db.PhysicalGroups.Any(g => app.GroupIds.Contains(g.Id) && !ids.Contains(g.Id))
+            && !db.VirtualGroups.Any(g => app.VirtualGroupIds.Contains(g.Id) && !virtualIds.Contains(g.Id))
             && !db.Group.Any(g => g.DefaultApplicationId == app.Id && !ids.Contains(g.Id)));
     }
 }

@@ -140,7 +140,19 @@ namespace AuthCenter.Controllers
             // Check the persisted client before looking at the proposed group assignment. A concurrent
             // reassignment must not turn an authorized update into a write to a now-shared client.
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-            var ids = (application.GroupIds ?? []).Distinct().ToArray();
+            var submittedGroupIds = (application.GroupIds ?? []).Distinct().ToArray();
+            // Old databases can contain group IDs left behind by groups that no longer exist.
+            // They grant nothing, so drop them instead of letting them block an otherwise valid
+            // edit (platform administrators) or hide an app from its organization.
+            var submittedRuleIds = (application.GroupRoleRules ?? [])
+                .Where(rule => rule is not null).Select(rule => rule.GroupId).ToArray();
+            var referencedIds = submittedGroupIds.Concat(submittedRuleIds).Distinct().ToArray();
+            var existingReferencedIds = await db.PhysicalGroups
+                .Where(group => referencedIds.Contains(group.Id)).Select(group => group.Id).ToArrayAsync();
+            var ids = submittedGroupIds.Where(existingReferencedIds.Contains).ToArray();
+            if (application.GroupRoleRules is not null)
+                application.GroupRoleRules = application.GroupRoleRules
+                    .Where(rule => rule is not null && existingReferencedIds.Contains(rule.GroupId)).ToList();
             Application? stored = null;
             if (!create)
             {
@@ -151,7 +163,10 @@ namespace AuthCenter.Controllers
             }
 
             if (stored != null && !application.VirtualGroupIdsProvided) application.VirtualGroupIds = stored.VirtualGroupIds;
-            var virtualIds = application.VirtualGroupIds.Distinct().ToArray();
+            var submittedVirtualIds = application.VirtualGroupIds.Distinct().ToArray();
+            var existingVirtualIds = await db.VirtualGroups
+                .Where(group => submittedVirtualIds.Contains(group.Id)).Select(group => group.Id).ToArrayAsync();
+            var virtualIds = submittedVirtualIds.Where(existingVirtualIds.Contains).ToArray();
             if ((!scope.IsPlatform && ids.Length == 0 && virtualIds.Length == 0)
                 || await scope.Groups(db).CountAsync(g => ids.Contains(g.Id)) != ids.Length
                 || await scope.VirtualGroups(db).CountAsync(g => virtualIds.Contains(g.Id)) != virtualIds.Length)
