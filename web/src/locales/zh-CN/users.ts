@@ -37,6 +37,8 @@ export default {
       virtual: '虚拟',
       deleteChildrenFirst: '请先删除子群组',
       deleteConfirm: '是否删除群组 {name}',
+      collapse: '折叠 {name} 的子群组',
+      expand: '展开 {name} 的子群组',
       refreshChain: '刷新群组链',
       title: '群组列表',
     },

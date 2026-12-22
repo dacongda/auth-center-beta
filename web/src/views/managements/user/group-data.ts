@@ -10,6 +10,8 @@ import { h } from 'vue';
 
 import { NButton, NPopconfirm, NSpace, NTag, NTooltip } from 'naive-ui';
 
+import AppIcon from '@/components/AppIcon.vue';
+
 export type GroupRow = FlatGroup & { isVirtual?: boolean };
 
 export interface GroupColumnContext {
@@ -21,6 +23,8 @@ export interface GroupColumnHandlers {
   t: Translate;
   canEditPhysical: (row: GroupRow) => boolean;
   canAddChild: (row: GroupRow) => boolean;
+  isExpanded: (row: GroupRow) => boolean;
+  onToggle: (row: GroupRow) => void;
   onAddChild: (row: Group) => void;
   onDelete: (row: GroupRow) => void;
   onEdit: (row: GroupRow) => void;
@@ -51,16 +55,30 @@ export function getGroupColumns(
       key: 'name',
       minWidth: 180,
       title: t('groups.columns.name'),
-      render: (row) =>
-        h(
+      render: (row) => {
+        const expanded = handlers.isExpanded(row);
+        const label = t(expanded ? 'groups.list.collapse' : 'groups.list.expand', { name: row.name });
+        return h(
           'span',
           { class: `group-name group-name--depth-${Math.min(groupDepth(row), 3)}` },
           [
+            row.hasChildren
+              ? h(NButton, {
+                'aria-expanded': expanded,
+                'aria-label': label,
+                class: 'group-name__toggle',
+                title: label,
+                quaternary: true,
+                size: 'tiny',
+                onClick: () => handlers.onToggle(row),
+              }, { icon: () => h(AppIcon, { icon: expanded ? 'chevron-down' : 'chevron-right', size: 16 }) })
+              : h('span', { class: 'group-name__toggle' }),
             h(NTag, { size: 'small', bordered: false, type: row.isVirtual ? 'warning' : 'info' },
               () => t(row.isVirtual ? 'groups.list.virtual' : 'groups.list.physical')),
             h('span', row.name),
           ],
-        ),
+        );
+      },
     },
     { key: 'parentId', title: t('groups.columns.parentId'), width: 100 },
     { key: 'topId', title: t('groups.columns.topId'), width: 90 },

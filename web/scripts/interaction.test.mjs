@@ -1057,6 +1057,8 @@ test('Organization admins manage physical subgroups inside their own organizatio
   assert.match(await rows.nth(0).innerText(), /team/);
   assert.equal(await rows.nth(0).getByRole('button', { name: '编辑', exact: true }).count(), 0);
   assert.equal(await rows.nth(0).getByRole('button', { name: '增加下属', exact: true }).count(), 1);
+  await page.getByRole('button', { name: '展开 team 的子群组', exact: true }).click();
+  await rows.nth(1).waitFor();
   assert.equal(await rows.nth(1).getByRole('button', { name: '编辑', exact: true }).count(), 1);
   assert.equal(await rows.nth(1).getByRole('button', { name: '增加下属', exact: true }).count(), 1);
   await rows.nth(1).getByRole('button', { name: '增加下属', exact: true }).click();
@@ -1076,6 +1078,7 @@ test('Organization admins manage virtual groups across subgroups without changin
   api['virtualgroup/candidates'] = url => [members[url.searchParams.get('search') === 'Bob' ? 1 : 0]];
   api.virtualgroup = { ...row, members, allowBulkSshKeys: true };
   await login('/management/group');
+  await button('展开 team 的子群组').click();
   await page.locator('.app-table').getByText('team/Review', { exact: true }).waitFor();
   assert.deepEqual(await page.locator('tbody .group-name .n-tag').allTextContents(), ['普通', '普通', '普通', '虚拟']);
   assert.equal(await button('添加群组').count(), 0);
@@ -1141,6 +1144,7 @@ test('Platform admins can switch organizations only on creation, clearing earlie
   api['virtualgroup/candidates'] = url => url.searchParams.get('rootGroupId') === '1'
     ? [{ id: 'first', name: 'First', groupName: 'child' }] : [{ id: 'next', name: 'Next', groupName: 'team' }];
   await login('/management/group');
+  await button('展开 team 的子群组').click();
   const virtual = page.getByRole('row').filter({ hasText: 'Review' });
   await virtual.getByText('虚拟', { exact: true }).waitFor();
   assert.equal(await virtual.getByText('增加下属', { exact: true }).count(), 0);
@@ -1643,6 +1647,9 @@ test('Group paging reuses one scoped snapshot, while refresh reloads both source
   await login();
   const loads = () => ['group/getgrouptree', 'virtualgroup/list'].map(key => calls.filter(c => c.key === key).length);
   const row = name => page.locator('.group-name').getByText(name, { exact: true });
+  await row('built-in').waitFor();
+  assert.equal(await row('V0').count(), 0);
+  await button('展开 built-in 的子群组').click();
   await row('V0').waitFor();
   assert.equal(calls.find(c => c.key === 'virtualgroup/list').url.searchParams.get('all'), 'true');
   assert.deepEqual(loads(), [1, 1]);
@@ -1760,12 +1767,25 @@ test('User rows show virtual groups separately and export all names without read
   assert.ok(!calls.some(c => c.key === 'virtualgroup' || c.key === 'virtualgroup/candidates'));
 });
 
-test('Group children appear once; only displayed, exportable fields reach the CSV', async t => {
-  const { page, login, go, button } = await fixture(t);
+test('Group branches start collapsed, expand independently, and only visible rows reach the CSV', async t => {
+  const { api, page, login, go, button } = await fixture(t);
+  api['group/getgrouptree'][0].children[0].children = [{ id: 3, parentId: 2, name: 'leaf', parentChain: 'built-in/child/leaf' }];
   await login();
-  await page.getByText('child', { exact: true }).first().waitFor();
-  assert.equal(await page.locator('tbody tr').count(), 2);
-  assert.equal(await page.locator('tbody .n-data-table-expand-trigger').count(), 0);
+  const rows = page.locator('tbody .group-name > span:last-child');
+  const rootToggle = button('展开 built-in 的子群组');
+  await rootToggle.waitFor();
+  assert.equal(await rootToggle.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(await rows.allTextContents(), ['built-in']);
+  await rootToggle.press('Enter');
+  const childToggle = button('展开 child 的子群组');
+  await childToggle.waitFor();
+  assert.deepEqual(await rows.allTextContents(), ['built-in', 'child']);
+  await childToggle.click();
+  await rows.getByText('leaf', { exact: true }).waitFor();
+  assert.deepEqual(await rows.allTextContents(), ['built-in', 'child', 'leaf']);
+  await button('折叠 built-in 的子群组').click();
+  await rows.getByText('child', { exact: true }).waitFor({ state: 'hidden' });
+  assert.deepEqual(await rows.allTextContents(), ['built-in']);
   await button('放大表格').click();
   await page.keyboard.press('Escape');
   await button('放大表格').waitFor();
@@ -1777,7 +1797,10 @@ test('Group children appear once; only displayed, exportable fields reach the CS
     const csv = await readFile(await file.path(), 'utf8');
     assert.ok(csv.startsWith('\uFEFF') && csv.trim().split('\r\n').length >= 2);
     assert.doesNotMatch(csv, /not-exported|操作/);
-    if (!path) assert.equal(csv.trim().split('\r\n').length, 3);
+    if (!path) {
+      assert.equal(csv.trim().split('\r\n').length, 2);
+      assert.doesNotMatch(csv, /child|leaf/);
+    }
   }
   assert.equal(names.size, 6);
 });

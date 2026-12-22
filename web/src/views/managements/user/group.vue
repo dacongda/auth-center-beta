@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { GroupRow } from './group-data';
 
-import { computed, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { NButton, useMessage } from 'naive-ui';
@@ -24,20 +24,19 @@ const message = useMessage();
 const userStore = useUserStore();
 const editor = ref<InstanceType<typeof VirtualGroupEditor>>();
 const roots = ref<{ label: string; value: number }[]>([]);
+const expandedIds = reactive(new Set<number>());
+const isExpanded = (row: GroupRow) => row.id != null && expandedIds.has(row.id);
 
-async function loadGroups(rootId: number | null) {
-  const { tree, byRoot } = await loadGroupCatalog(rootId);
-
+function getVisibleGroups({ tree, byRoot }: Awaited<ReturnType<typeof loadGroupCatalog>>) {
   // 只合并展示行，用户归属和普通群组选择器仍使用原始树。
   const groups: GroupRow[] = [];
-  const options = [];
   for (const root of tree) {
     if (!root.id) continue;
-    options.push({ label: root.name, value: root.id });
     const children = byRoot.get(root.id) ?? [];
-    const branch = getFlatGroupTree([root]);
+    const branch = getFlatGroupTree([root], isExpanded);
     if (children.length) branch[0].hasChildren = true;
     groups.push(...branch);
+    if (!isExpanded(branch[0])) continue;
     for (const child of children) {
       groups.push({
         id: child.id, name: child.name, isVirtual: true, hasChildren: false,
@@ -45,18 +44,21 @@ async function loadGroups(rootId: number | null) {
       });
     }
   }
-  return { groups, options };
+  return groups;
 }
 
-// 同一页面的翻页和切换每页条数复用同一次加载（包括在途请求）。
-let snapshot: ReturnType<typeof loadGroups> | undefined;
+// 展开、折叠和分页复用同一次加载（包括在途请求）。
+let snapshot: ReturnType<typeof loadGroupCatalog> | undefined;
 const { data, loading, pagination, page, pageSize, reload, query, handleSorter } =
   useTable<GroupRow>({
     immediate: false,
     fetcher: async (params) => {
-      const request = snapshot ??= loadGroups(userStore.managementGroupId);
-      const { groups, options } = await request;
-      if (request === snapshot) roots.value = options;
+      const request = snapshot ??= loadGroupCatalog(userStore.managementGroupId);
+      const catalog = await request;
+      if (request === snapshot) {
+        roots.value = catalog.tree.flatMap((root) => root.id ? [{ label: root.name, value: root.id }] : []);
+      }
+      const groups = getVisibleGroups(catalog);
       const start = (params.page - 1) * params.pageSize;
       return { items: groups.slice(start, start + params.pageSize), total: groups.length };
     },
@@ -68,13 +70,25 @@ async function refresh(firstPage = false) {
   await (firstPage ? reload() : query());
 }
 
-watch([() => userStore.userInfo?.userId, () => userStore.managementGroupId], () => refresh(true), { immediate: true });
+watch([() => userStore.userInfo?.userId, () => userStore.managementGroupId], () => {
+  expandedIds.clear();
+  return refresh(true);
+}, { immediate: true });
+
+function toggleGroup(row: GroupRow) {
+  if (row.id == null) return;
+  if (isExpanded(row)) expandedIds.delete(row.id);
+  else expandedIds.add(row.id);
+  void query();
+}
 
 const columns = computed(() =>
   getGroupColumns(
     { page, pageSize },
     {
       t,
+      isExpanded,
+      onToggle: toggleGroup,
       canEditPhysical: (row) => userStore.isPlatformAdmin
         || (userStore.isAdmin && Number(row.parentId) !== 0),
       canAddChild: () => userStore.isAdmin,
@@ -129,6 +143,11 @@ async function handleRefreshChain(): Promise<void> {
   align-items: center;
   gap: 8px;
   color: var(--app-text);
+}
+
+:deep(.group-name__toggle) {
+  width: 24px;
+  flex: 0 0 24px;
 }
 
 :deep(.group-name--depth-1) {

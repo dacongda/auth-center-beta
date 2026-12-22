@@ -33,12 +33,13 @@ export function getInheritedRoles(path: Group[]): string[] {
 export type FlatGroup = Omit<Group, 'children' | 'isLeaf'> & { hasChildren: boolean };
 
 /** 父在前、子在后。去掉 children 和 isLeaf，避免表格重复展开或把父组当成懒加载节点。 */
-export function getFlatGroupTree(groupTree: Group[]): FlatGroup[] {
+export function getFlatGroupTree(groupTree: Group[], isExpanded: (group: FlatGroup) => boolean = () => true): FlatGroup[] {
   const result: FlatGroup[] = [];
   const walk = (nodes: Group[]) => {
     for (const { children, isLeaf: _isLeaf, ...node } of nodes) {
-      result.push({ ...node, hasChildren: Boolean(children?.length) });
-      if (children?.length) walk(children);
+      const row = { ...node, hasChildren: Boolean(children?.length) };
+      result.push(row);
+      if (children?.length && isExpanded(row)) walk(children);
     }
   };
   walk(groupTree);

@@ -39,6 +39,8 @@ const enUS: typeof zhCN = {
       virtual: 'Virtual',
       deleteChildrenFirst: 'Delete the subgroups first',
       deleteConfirm: 'Delete group {name}?',
+      collapse: 'Collapse subgroups of {name}',
+      expand: 'Expand subgroups of {name}',
       refreshChain: 'Refresh group chain',
       title: 'Groups',
     },
