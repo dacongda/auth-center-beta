@@ -5,6 +5,7 @@ using AuthCenter.Utils;
 using AuthCenter.ViewModels;
 using AuthCenter.ViewModels.Request;
 using Fido2NetLib;
+using Fido2NetLib.Exceptions;
 using Fido2NetLib.Objects;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -26,6 +27,10 @@ namespace AuthCenter.Controllers
         private readonly ILogger<Fido2Controller> _logger = logger;
         private readonly IConfiguration _configuration = configuration;
         private readonly IWebHostEnvironment _environment = env;
+        // Microsoft Password Manager (Windows/Edge) currently returns a valid assertion whose
+        // authenticator data has the UP/BE/BS flags but not UV, even though Windows Hello asked
+        // the user to verify. Keep requiring UV for every other authenticator and ceremony.
+        private static readonly Guid MicrosoftPasswordManagerAaGuid = Guid.Parse("d3452668-01fd-4c12-926c-83a4204853aa");
         private sealed record PasskeyRequestState(string Options, string SessionId, string UserId = "", string SecurityStamp = "");
         private PasskeyRequestState? ReadState(string? value)
         {
@@ -127,12 +132,21 @@ namespace AuthCenter.Controllers
             }
 
             var fido2 = GetFido2();
-            var credential = await fido2.MakeNewCredentialAsync(new MakeNewCredentialParams
+            RegisteredPublicKeyCredential credential;
+            try
             {
-                AttestationResponse = attestationResponse.RequestValue,
-                OriginalOptions = option,
-                IsCredentialIdUniqueToUserCallback = IsCredentialUniqueToUser
-            });
+                credential = await fido2.MakeNewCredentialAsync(new MakeNewCredentialParams
+                {
+                    AttestationResponse = attestationResponse.RequestValue,
+                    OriginalOptions = option,
+                    IsCredentialIdUniqueToUserCallback = IsCredentialUniqueToUser
+                });
+            }
+            catch (Fido2VerificationException exception)
+            {
+                _logger.LogWarning(exception, "Passkey registration verification failed for user {UserId} with code {Code}.", currentUser.Id, exception.Code);
+                return JSONResult.ResponseError(PasskeyVerificationFailureMessage);
+            }
 
             var storedCred = new WebAuthnCredential()
             {
@@ -160,6 +174,20 @@ namespace AuthCenter.Controllers
 
             return JSONResult.ResponseOk(storedCred);
         }
+
+        private const string PasskeyVerificationFailureMessage = "通行密钥验证失败，请重试或改用其他验证方式";
+
+        private static MakeAssertionParams CreateAssertionParams(WebAuthnRequest<AuthenticatorAssertionRawResponse> clientResponse,
+            AssertionOptions options, WebAuthnCredential credential, User user) => new()
+        {
+            AssertionResponse = clientResponse.RequestValue,
+            OriginalOptions = options,
+            StoredPublicKey = credential.PublicKey,
+            StoredSignatureCounter = credential.SignCount,
+            IsUserHandleOwnerOfCredentialIdCallback = (args, _) =>
+                Task.FromResult(args.UserHandle is null || args.UserHandle.Length == 0
+                    || args.UserHandle.SequenceEqual(Encoding.UTF8.GetBytes(user.Id))),
+        };
 
         private async Task<bool> IsCredentialUniqueToUser(IsCredentialIdUniqueToUserParams args, CancellationToken cancellationToken)
         {
@@ -236,17 +264,36 @@ namespace AuthCenter.Controllers
             var user = await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == cred.UserId && !u.IsForbidden, cancellationToken);
             if (user is null || (state.UserId.Length > 0 && (state.UserId != user.Id || state.SecurityStamp != user.SecurityStamp)))
                 return JSONResult.ResponseError("用户或凭证不可用");
-            IsUserHandleOwnerOfCredentialIdAsync callback = (args, _) =>
-                Task.FromResult(args.UserHandle is null || args.UserHandle.Length == 0 || args.UserHandle.SequenceEqual(Encoding.UTF8.GetBytes(user.Id)));
-
-            var res = await fido2.MakeAssertionAsync(new MakeAssertionParams
+            VerifyAssertionResult res;
+            try
             {
-                AssertionResponse = clientResponse.RequestValue,
-                OriginalOptions = options,
-                StoredPublicKey = cred.PublicKey,
-                StoredSignatureCounter = cred.SignCount,
-                IsUserHandleOwnerOfCredentialIdCallback = callback,
-            }, cancellationToken);
+                res = await fido2.MakeAssertionAsync(CreateAssertionParams(clientResponse, options, cred, user), cancellationToken);
+            }
+            catch (Fido2VerificationException exception) when (
+                exception.Code == Fido2ErrorCode.UserVerificationRequirementNotMet
+                && clientResponse.AuthType is null or "" or "login"
+                && cred.AaGuid == MicrosoftPasswordManagerAaGuid)
+            {
+                // Compatibility for the current Microsoft Password Manager (Windows/Edge) bug:
+                // the platform performed Windows Hello verification but cleared the UV flag.
+                // The credential was registered with UV required; only the login ceremony is relaxed.
+                _logger.LogWarning(exception, "Accepting Microsoft Password Manager login assertion without UV flag for user {UserId}.", user.Id);
+                options.UserVerification = UserVerificationRequirement.Preferred;
+                try
+                {
+                    res = await fido2.MakeAssertionAsync(CreateAssertionParams(clientResponse, options, cred, user), cancellationToken);
+                }
+                catch (Fido2VerificationException retryException)
+                {
+                    _logger.LogWarning(retryException, "Passkey assertion verification failed for user {UserId} with code {Code}.", user.Id, retryException.Code);
+                    return JSONResult.ResponseError(PasskeyVerificationFailureMessage);
+                }
+            }
+            catch (Fido2VerificationException exception)
+            {
+                _logger.LogWarning(exception, "Passkey assertion verification failed for user {UserId} with code {Code}.", user.Id, exception.Code);
+                return JSONResult.ResponseError(PasskeyVerificationFailureMessage);
+            }
 
             var affected = await _authCenterDbContext.WebAuthnCredential.Where(c => c.Id == cred.Id && c.SignCount == cred.SignCount)
                 .ExecuteUpdateAsync(s => s.SetProperty(c => c.SignCount, res.SignCount), cancellationToken);
