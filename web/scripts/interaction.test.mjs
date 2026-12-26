@@ -48,6 +48,12 @@ async function fixture(t) {
     'fido2/getusercredentials': [], 'fido2/getassertionoptions': { options: { challenge: 'AQID' }, optionId: 'fixture' },
     'fido2/createassertion': { webAuthLoginId: 'fixture' }, 'auth/login': { accessToken: 'fixture' },
     'application/list': list([app]), application: app, provider: {},
+    'system/settings/login-organization': {
+      configuredGroupId: null, effectiveGroupId: 1, effectiveGroupName: 'built-in',
+      effectiveGroupDisplayName: 'Built-in Group', fallbackToBuiltIn: false,
+      userChoice: false, builtInHasDefaultApplication: true,
+      options: [{ id: 1, name: 'built-in', displayName: 'Built-in Group', isBuiltIn: true, hasDefaultApplication: true, eligible: true }],
+    },
     'application/options': { certs: [{ id: 1, name: 'Demo', cryptoAlgorithm: 'RS' }], providers: [] },
     'provider/list': optionalList([{ id: 4, type: 'Auth', subType: 'OIDC', name: 'demo' }]),
     'cert/list': optionalList([{ id: 1, name: 'Demo', cryptoAlgorithm: 'RS', priviteKey: 'not-exported' }]),
@@ -234,6 +240,156 @@ test('System features require installation, security setup, a reason and a six-d
   await menu.waitFor({ state: 'hidden' });
   await page.getByText(/不会自动停止容器/).waitFor();
   await page.getByText('服务在线', { exact: true }).waitFor();
+});
+
+test('Platform admins choose the default login organization and see the built-in entry', async t => {
+  const { api, page, login, calls, button, capture } = await fixture(t);
+  api['system/features'] = [payment];
+  const base = {
+    configuredGroupId: null,
+    effectiveGroupId: 1,
+    effectiveGroupName: 'built-in',
+    effectiveGroupDisplayName: 'Built-in Group',
+    fallbackToBuiltIn: false,
+    builtInHasDefaultApplication: true,
+    options: [
+      { id: 1, name: 'built-in', displayName: 'Built-in Group', isBuiltIn: true, hasDefaultApplication: true, eligible: true },
+      { id: 7, name: 'acme', displayName: 'Acme', isBuiltIn: false, hasDefaultApplication: true, eligible: true },
+      { id: 8, name: 'draft', displayName: 'Draft', isBuiltIn: false, hasDefaultApplication: false, eligible: false },
+    ],
+  };
+  api['system/settings/login-organization'] = base;
+  await login('/system/features');
+  const select = page.locator('.default-login__select');
+  await select.waitFor();
+  await page.getByText('当前生效：Built-in Group (built-in)', { exact: true }).waitFor();
+  assert.equal(await page.locator('.default-login__url').count(), 0);
+  await select.click();
+  const draft = page.locator('.n-base-select-option').filter({ hasText: 'Draft (draft)' });
+  assert.match(await draft.innerText(), /未配置可用的默认应用/);
+  await page.getByText('Acme (acme)', { exact: true }).click();
+  await page.locator('.default-login__url').waitFor();
+  assert.match(await page.locator('.default-login__url').innerText(), /\/auth\/login\/built-in$/);
+  const selected = {
+    ...base, configuredGroupId: 7, effectiveGroupId: 7,
+    effectiveGroupName: 'acme', effectiveGroupDisplayName: 'Acme',
+  };
+  api['system/settings/login-organization'] = selected;
+  assert.deepEqual(await capture('system/settings/login-organization', () => button('保存').click()), { groupId: 7 });
+  await page.getByText('当前生效：Acme (acme)', { exact: true }).waitFor();
+  assert.equal(calls.findLast(c => c.key === 'system/settings/login-organization').method, 'PUT');
+  api['system/settings/login-organization'] = base;
+  assert.deepEqual(await capture('system/settings/login-organization', () => button('恢复默认').click()), { groupId: null });
+  await page.getByText('当前生效：Built-in Group (built-in)', { exact: true }).waitFor();
+});
+
+test('Default login organization card warns on fallback and disables when only built-in exists', async t => {
+  const { api, page, login, button, capture } = await fixture(t);
+  api['system/features'] = [payment];
+  const builtIn = { id: 1, name: 'built-in', displayName: 'Built-in Group', isBuiltIn: true, hasDefaultApplication: true, eligible: true };
+  const draft = { id: 8, name: 'draft', displayName: 'Draft', isBuiltIn: false, hasDefaultApplication: false, eligible: false };
+  const fallback = {
+    configuredGroupId: 8, effectiveGroupId: 1, effectiveGroupName: 'built-in',
+    effectiveGroupDisplayName: 'Built-in Group', fallbackToBuiltIn: true,
+    builtInHasDefaultApplication: true, options: [builtIn, draft],
+  };
+  api['system/settings/login-organization'] = fallback;
+  await login('/system/features');
+  await page.getByText(/原配置的默认登录组织已失效/).waitFor();
+  assert.equal(await button('保存').isDisabled(), true);
+  api['system/settings/login-organization'] = { ...fallback, configuredGroupId: null, fallbackToBuiltIn: false };
+  assert.deepEqual(await capture('system/settings/login-organization', () => button('恢复默认').click()), { groupId: null });
+  await page.getByText(/原配置的默认登录组织已失效/).waitFor({ state: 'hidden' });
+
+  api['system/settings/login-organization'] = {
+    configuredGroupId: null, effectiveGroupId: 1, effectiveGroupName: 'built-in',
+    effectiveGroupDisplayName: 'Built-in Group', fallbackToBuiltIn: false,
+    builtInHasDefaultApplication: true, options: [builtIn],
+  };
+  await button('刷新').click();
+  await page.getByText(/当前只有 built-in 一个顶级组织/).waitFor();
+  await page.locator('.default-login__select').click();
+  assert.equal(await page.locator('.n-base-select-option').count(), 0);
+});
+
+test('Platform admins can leave the default organization unset so users choose', async t => {
+  const { api, page, login, button, capture } = await fixture(t);
+  api['system/features'] = [payment];
+  const base = {
+    configuredGroupId: null, effectiveGroupId: 1, effectiveGroupName: 'built-in',
+    effectiveGroupDisplayName: 'Built-in Group', fallbackToBuiltIn: false, userChoice: false,
+    builtInHasDefaultApplication: true,
+    options: [
+      { id: 1, name: 'built-in', displayName: 'Built-in Group', isBuiltIn: true, hasDefaultApplication: true, eligible: true },
+      { id: 7, name: 'acme', displayName: 'Acme', isBuiltIn: false, hasDefaultApplication: true, eligible: true },
+      { id: 8, name: 'beta', displayName: 'Beta', isBuiltIn: false, hasDefaultApplication: true, eligible: true },
+    ],
+  };
+  api['system/settings/login-organization'] = base;
+  await login('/system/features');
+  const select = page.locator('.default-login__select');
+  await select.waitFor();
+  await select.click();
+  await page.getByText('由用户选择（无默认组织）', { exact: true }).click();
+  await page.locator('.default-login__url').waitFor();
+  const chosen = {
+    ...base, effectiveGroupId: null, effectiveGroupName: null,
+    effectiveGroupDisplayName: null, userChoice: true,
+  };
+  api['system/settings/login-organization'] = chosen;
+  assert.deepEqual(await capture('system/settings/login-organization', () => button('保存').click()), {
+    groupId: null, userChoice: true,
+  });
+  await page.getByText('当前生效：由用户选择（无默认组织）', { exact: true }).waitFor();
+  api['system/settings/login-organization'] = base;
+  assert.deepEqual(await capture('system/settings/login-organization', () => button('恢复默认').click()), { groupId: null });
+  await page.getByText('当前生效：Built-in Group (built-in)', { exact: true }).waitFor();
+});
+
+test('User-choice login lists eligible organizations and navigates to the selected organization login page', async t => {
+  const { api, app, page, go, calls, usePasskey } = await fixture(t);
+  const orgApp = (name, displayName) => ({ ...app, name, displayName, logoUrl: '/AuthCenterLogo.svg' });
+  const titles = { acme: 'Acme 门户', beta: 'Beta 门户' };
+  const names = { acme: 'Acme 公司', beta: 'Beta 公司' };
+  api['group/getgroupwithapplication'] = url => {
+    const requested = url.searchParams.get('groupName');
+    if (!requested) {
+      return {
+        name: '', displayName: '',
+        loginGroups: [{ name: 'acme', displayName: 'Acme 公司' }, { name: 'beta', displayName: 'Beta 公司' }],
+        defaultApplication: orgApp('platform', 'AuthCenter'),
+      };
+    }
+    return { name: requested, displayName: names[requested], defaultApplication: orgApp(`${requested}-portal`, titles[requested]) };
+  };
+  api['auth/logout'] = {};
+  await go('/auth/login');
+  const selector = page.locator('.login__organization .n-base-selection');
+  await selector.waitFor();
+  assert.equal(await page.locator('.login__form').count(), 0);
+  assert.ok(!calls.find(c => c.key === 'group/getgroupwithapplication').url.searchParams.has('groupName'));
+  await selector.click();
+  await page.getByText('Beta 公司 (beta)', { exact: true }).click();
+  await page.waitForURL(origin + '/auth/login/beta');
+  await page.getByText('Beta 门户', { exact: true }).waitFor();
+  assert.equal(await page.locator('.login__organization').count(), 0);
+  assert.equal(calls.filter(c => c.key === 'group/getgroupwithapplication').at(-1).url.searchParams.get('groupName'), 'beta');
+  await go('/auth/login');
+  await selector.waitFor();
+  await selector.click();
+  await page.getByText('Acme 公司 (acme)', { exact: true }).click();
+  await page.waitForURL(origin + '/auth/login/acme');
+  await page.getByText('Acme 门户', { exact: true }).waitFor();
+  assert.equal(await page.locator('.login__organization').count(), 0);
+  assert.equal(calls.filter(c => c.key === 'group/getgroupwithapplication').at(-1).url.searchParams.get('groupName'), 'acme');
+  await usePasskey();
+  await page.waitForURL(origin + '/workspace');
+  assert.equal(calls.find(c => c.key === 'auth/login').body.groupName, 'acme');
+  await go('/auth/logout');
+  await page.waitForURL(origin + '/auth/login/acme');
+  await page.getByText('Acme 门户', { exact: true }).waitFor();
+  assert.equal(await page.locator('.login__organization').count(), 0);
+  assert.equal(calls.findLast(c => c.key === 'group/getgroupwithapplication').url.searchParams.get('groupName'), 'acme');
 });
 
 function paymentData(api) {
@@ -1516,6 +1672,56 @@ test('Sign-out respects the default entry and an explicit organization without a
   assert.equal(page.url(), origin + '/auth/login');
 });
 
+test('Bare login resolves the configured default organization and keeps the default entry on sign-out', async t => {
+  const { api, app, page, go, calls, usePasskey } = await fixture(t);
+  const acme = { name: 'acme', displayName: 'Acme', defaultApplication: { ...app, name: 'Acme' } };
+  api['group/getgroupwithapplication'] = url => url.searchParams.get('groupName')
+    ? { ...acme, name: url.searchParams.get('groupName') }
+    : acme;
+  api['auth/logout'] = {};
+  await go('/auth/login');
+  await page.locator('.login__tabs').waitFor();
+  const lookup = calls.find(c => c.key === 'group/getgroupwithapplication');
+  assert.ok(!lookup.url.searchParams.has('groupName'));
+  await usePasskey();
+  await page.waitForURL(origin + '/workspace');
+  assert.equal(calls.find(c => c.key === 'auth/login').body.groupName, 'acme');
+  await go('/auth/logout');
+  await page.locator('.login__tabs').waitFor();
+  assert.equal(page.url(), origin + '/auth/login');
+  assert.ok(!calls.findLast(c => c.key === 'group/getgroupwithapplication').url.searchParams.has('groupName'));
+});
+
+test('Explicit built-in login keeps its organization on sign-out even when another default is configured', async t => {
+  const { api, app, page, go, calls, usePasskey } = await fixture(t);
+  api['group/getgroupwithapplication'] = url => {
+    const name = url.searchParams.get('groupName') ?? 'acme';
+    return { name, displayName: name, defaultApplication: app };
+  };
+  api['auth/logout'] = {};
+  await go('/auth/login/built-in');
+  await page.locator('.login__tabs').waitFor();
+  assert.equal(calls.find(c => c.key === 'group/getgroupwithapplication').url.searchParams.get('groupName'), 'built-in');
+  await usePasskey();
+  await page.waitForURL(origin + '/workspace');
+  assert.equal(calls.find(c => c.key === 'auth/login').body.groupName, 'built-in');
+  await go('/auth/logout');
+  await page.locator('.login__tabs').waitFor();
+  assert.equal(page.url(), origin + '/auth/login/built-in');
+});
+
+test('Bare registration and password recovery follow the default organization', async t => {
+  const { api, app, page, go, calls } = await fixture(t);
+  api['group/getgroupwithapplication'] = () => ({ name: 'acme', displayName: 'Acme', defaultApplication: app });
+  await go('/auth/register');
+  await page.locator('.register__form').waitFor();
+  assert.ok(!calls.find(c => c.key === 'group/getgroupwithapplication').url.searchParams.has('groupName'));
+  assert.equal(await page.locator('.register__links a').getAttribute('href'), '/auth/login/acme');
+  await go('/auth/forget-password');
+  await page.locator('.forget__form').waitFor();
+  assert.equal(await page.locator('.forget__links a').getAttribute('href'), '/auth/login/acme');
+});
+
 test('An expired session on reload keeps the organization and original protected destination', async t => {
   const { go, page, usePasskey } = await fixture(t);
   const destination = '/management/user?tab=directory#list';
@@ -1573,11 +1779,20 @@ test('Multi-organization sign-in requires a choice, resets secrets, and keeps OI
   assert.ok(!calls.some(c => c.key === 'group/getgrouptree' || c.key === 'auth/login'));
   await selector.click();
   await page.getByText('Management (manage)', { exact: true }).click();
+  await page.waitForURL(url => url.pathname === '/auth/login/manage');
+  assert.equal(await page.locator('.login__organization').count(), 0);
+  assert.equal(new URL(page.url()).searchParams.get('client_id'), app.clientId);
+  assert.equal(new URL(page.url()).searchParams.get('state'), 'sample');
   const password = page.locator('.login input[type=password]');
   await password.fill('fixture');
+  // 切换组织：回到选择入口重新选择。
+  await go(`/auth/login?client_id=${app.clientId}&response_type=code&state=sample&code_challenge=fixture`);
+  await selector.waitFor();
   await selector.click();
   await page.getByText('Team A (team-a)', { exact: true }).click();
-  assert.equal(await password.inputValue(), '');
+  await page.waitForURL(url => url.pathname === '/auth/login/team-a');
+  assert.equal(await page.locator('.login__organization').count(), 0);
+  assert.equal(await page.locator('.login input[type=password]').inputValue(), '');
   assert.ok(await page.locator('.login__links a[href$="/team-a"]').count() > 0);
   await usePasskey();
   await page.waitForURL('**/auth/mfaVerify');
@@ -1587,7 +1802,7 @@ test('Multi-organization sign-in requires a choice, resets secrets, and keeps OI
   assert.equal(login.url.searchParams.get('code_challenge'), 'fixture');
   await button('返回登录').click();
   await page.waitForURL(url => url.pathname === '/auth/login/team-a');
-  await selector.getByText('Team A (team-a)', { exact: true }).waitFor();
+  assert.equal(await page.locator('.login__organization').count(), 0);
   assert.equal(new URL(page.url()).searchParams.get('state'), 'sample');
 });
 

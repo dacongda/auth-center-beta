@@ -203,7 +203,7 @@ VITE_LOGIN_CONFIG_URL=https://sso.example.com/api/login-config
 
 **区分外观与权限**：`links.registerVisible` 仅决定是否展示注册链接。是否允许注册由顶级群组的「禁止注册」开关决定。首次创建的 `built-in` 默认禁止注册，升级不会覆盖原设置。
 
-**组织选择不由外观 JSON 控制**。OIDC 请求使用 `client_id`，登录页据此以 `clientId` 查询上述接口。未指定组织时不发送 `groupName`：接口在 `loginGroups` 中只返回应用允许且配置了默认应用的顶级组织。只有一个时自动选中；多个时先展示应用品牌与「登录组织」选择器。显式链接 `/auth/login/{groupName}` 只能预选获许可的组织。详见[群组与应用授权](../../docs/system-guide.md#31-群组角色与应用授权)。
+**组织选择不由外观 JSON 控制**。OIDC 请求使用 `client_id`，登录页据此以 `clientId` 查询上述接口。未指定组织时不发送 `groupName`：接口在 `loginGroups` 中只返回应用允许且配置了默认应用的顶级组织。只有一个时自动选中；多个时先展示应用品牌与「登录组织」选择器，选定后跳转到该组织的登录页并隐藏选择器。显式链接 `/auth/login/{groupName}` 只能预选获许可的组织，且不再展示组织选择。不带 `client_id` 的裸访问 `/auth/login` 由平台管理员在「系统管理 → 默认登录组织」配置，失效时回退 `built-in`；也可选择「由用户选择（无默认组织）」，此时 `loginGroups` 返回全部配置了可用默认应用的顶级组织，点击后跳转到对应组织的登录页。详见[群组与应用授权](../../docs/system-guide.md#31-群组角色与应用授权)。
 
 ## 5. 旧字段兼容
 

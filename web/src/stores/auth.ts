@@ -33,6 +33,8 @@ interface LoginOptions {
   onSuccess?: () => Promise<void> | void;
   protocolRouteClientId?: string;
   defaultLoginRoute?: boolean;
+  /** 登出/401 时回到的组织页；默认入口不传，回跳仍走 /auth/login。 */
+  sessionGroup?: string;
 }
 
 interface InitialPasswordChange extends PasswordPolicySettings {
@@ -48,10 +50,10 @@ function stopSignIn(message: string): never {
   throw new Error(message);
 }
 
-/** 清理会话前确定登录入口。协议注销可显式指定组织；默认组织沿用普通登录页。 */
+/** 清理会话前确定登录入口。协议注销可显式指定组织；默认入口回到普通登录页。 */
 export function resolveLoginLocation(explicitGroup?: unknown) {
   const sessionGroup = useAccessStore().loginGroupName;
-  for (const value of [explicitGroup, sessionGroup === 'built-in' ? null : sessionGroup]) {
+  for (const value of [explicitGroup, sessionGroup]) {
     const groupName = typeof value === 'string' ? value.trim() : '';
     if (groupName && groupName !== '.' && groupName !== '..' && !/[\\/\u0000-\u001f\u007f]/.test(groupName)) {
       return { name: 'LoginGroup', params: { groupName } };
@@ -112,6 +114,8 @@ export const useAuthStore = defineStore('auth', () => {
   const paramsCache = ref<LoginParams | null>(null);
   const oAuthParmsCache = ref<Params | null>(null);
   const mfaLoginLocation = ref<RouteLocationRaw | null>(null);
+  /** MFA 二次提交仍需沿用的登录选项（含登出组织记录规则） */
+  const mfaLoginOptions = ref<LoginOptions | null>(null);
   /** 只在内存中保存，不写入 callbackState、浏览器存储或路由。 */
   const initialPasswordChange = ref<InitialPasswordChange | null>(null);
   /** 授权确认页的「同意 / 拒绝」回调 */
@@ -217,6 +221,7 @@ export const useAuthStore = defineStore('auth', () => {
     oAuthParmsCache.value = null;
     mfaVerifyRequest.value = null;
     mfaLoginLocation.value = null;
+    mfaLoginOptions.value = null;
   }
 
   /**
@@ -262,6 +267,7 @@ export const useAuthStore = defineStore('auth', () => {
       }
       if (result.requireMfa) {
         mfaLoginLocation.value ??= resolveLoginRetryLocation(params, oAuthParams, options);
+        mfaLoginOptions.value ??= options;
         oAuthParmsCache.value = oAuthParams;
         params.isMfaVerify = true;
         params.captchaId = result.mfaVerifyId;
@@ -294,7 +300,7 @@ export const useAuthStore = defineStore('auth', () => {
       }
 
       if (result.accessToken) {
-        accessStore.setAccessToken(result.accessToken, params.groupName);
+        accessStore.setAccessToken(result.accessToken, options.sessionGroup);
 
         const userInfo = await fetchUserInfo(params.type === 'oauth' ? application : undefined);
         loginUserInfo.value = userInfo;
@@ -439,6 +445,7 @@ export const useAuthStore = defineStore('auth', () => {
     logout,
     logoutLocal,
     mfaLoginLocation,
+    mfaLoginOptions,
     mfaVerifyRequest,
     oAuthParmsCache,
     paramsCache,

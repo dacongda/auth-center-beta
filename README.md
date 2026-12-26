@@ -122,6 +122,8 @@ docker compose ps
 
 通过 Discovery 的 `/auth/login` 发起授权时，系统根据 `client_id` 匹配已获许可且配置了默认应用的顶级组织。只有一个时自动选中，多个时由用户选择。也可以使用 `/auth/login/{groupName}` 预选组织，未授权的组织会被拒绝。无需为此给应用额外授权 `built-in`。
 
+未携带 `client_id` 与组织名直接访问 `/` 或 `/auth/login` 时，进入平台管理员在「系统管理 → 默认登录组织」设置的顶级组织；也可设置为「由用户选择（无默认组织）」，此时页面列出所有配置了可用默认应用的顶级组织，点击后跳转到对应组织的登录页 `/auth/login/{groupName}`（只有一个可选时自动选中）。进入具体组织后不再显示组织选择器。未配置或该组织失效（删除、移动、默认应用不再可用）时自动回退 `built-in`。显式 `/auth/login/{groupName}` 与带 `client_id` 的单点登录不受该设置影响。默认登录组织不是 `built-in` 时，平台管理员仍可通过 `/auth/login/built-in` 登录内置组织。
+
 示例授权请求：
 
 ```text

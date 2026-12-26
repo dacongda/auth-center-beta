@@ -122,6 +122,8 @@ Sign in to the admin console and create or edit an application with:
 
 At the discovered `/auth/login` endpoint, `client_id` determines which authorized top-level groups have a default application. A single eligible organization is selected automatically; otherwise the user chooses from the available organizations. `/auth/login/{groupName}` preselects an authorized organization and rejects an unauthorized one. There is no need to grant access to `built-in`.
 
+Opening `/` or `/auth/login` directly without `client_id` or a group name enters the top-level organization selected by the platform administrator in **System administration → Default login organization**. The administrator can also choose **Let users choose (no default organization)**: the page then lists every top-level organization with a usable default application, and selecting one navigates to that organization's login page `/auth/login/{groupName}` (auto-selected when only one is available). The organization chooser is no longer shown on an organization-specific login page. When the setting is unset or becomes unavailable (deleted, moved, or its default application is no longer usable), sign-in falls back to `built-in`. Explicit `/auth/login/{groupName}` links and `client_id` single sign-on are unaffected. When the default is not `built-in`, platform administrators can still sign in to the built-in organization at `/auth/login/built-in`.
+
 Example authorization request:
 
 ```text

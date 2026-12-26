@@ -159,6 +159,18 @@ namespace AuthCenter.Migrations
                     b.ToTable("feature_changes", (string)null);
                 });
 
+            modelBuilder.Entity("AuthCenter.Models.SystemSetting", b =>
+                {
+                    b.Property<int>("Id").ValueGeneratedNever().HasColumnType("integer").HasColumnName("id");
+                    b.Property<bool>("AllowUserChoice").ValueGeneratedOnAdd().HasColumnType("boolean").HasDefaultValue(false).HasColumnName("allow_user_choice");
+                    b.Property<int?>("DefaultLoginGroupId").HasColumnType("integer").HasColumnName("default_login_group_id");
+                    b.Property<DateTime>("UpdatedAt").HasColumnType("timestamp with time zone").HasColumnName("updated_at");
+                    b.Property<string>("UpdatedBy").HasColumnType("text").HasColumnName("updated_by");
+                    b.HasKey("Id").HasName("pk_system_settings");
+                    b.HasIndex("DefaultLoginGroupId").HasDatabaseName("ix_system_settings_default_login_group_id");
+                    b.ToTable("system_settings", (string)null);
+                });
+
             modelBuilder.Entity("AuthCenter.Models.Application", b =>
                 {
                     b.Property<int>("Id")
@@ -939,6 +951,16 @@ namespace AuthCenter.Migrations
                         .OnDelete(DeleteBehavior.Restrict).IsRequired().HasConstraintName("fk_payment_bindings_application_application_id");
                     b.HasOne("AuthCenter.Models.Provider", null).WithMany().HasForeignKey("ProviderId")
                         .OnDelete(DeleteBehavior.Restrict).IsRequired().HasConstraintName("fk_payment_bindings_provider_provider_id");
+                });
+
+            modelBuilder.Entity("AuthCenter.Models.SystemSetting", b =>
+                {
+                    b.HasOne("AuthCenter.Models.Group", "DefaultLoginGroup")
+                        .WithMany()
+                        .HasForeignKey("DefaultLoginGroupId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_system_settings_group_default_login_group_id");
+                    b.Navigation("DefaultLoginGroup");
                 });
 
             modelBuilder.Entity("AuthCenter.Models.Application", b =>

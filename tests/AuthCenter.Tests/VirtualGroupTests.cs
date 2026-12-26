@@ -319,13 +319,13 @@ public class VirtualGroupTests
         var physical = new GroupController(db);
         foreach (var route in new[] { "my-client", "my-client-org-a" })
         {
-            var result = physical.GetGroupWithApplication(null, route, null);
+            var result = await physical.GetGroupWithApplication(null, route, null);
             Assert.Equal(0, result.code);
             var json = JsonSerializer.SerializeToElement(result.data, JsonSerializerOptions.Web);
             Assert.Equal("org-a", json.GetProperty("name").GetString());
             Assert.DoesNotContain("virtualGroup", json.GetRawText());
         }
-        Assert.NotEqual(0, physical.GetGroupWithApplication("org-b", "my-client", null).code);
+        Assert.NotEqual(0, (await physical.GetGroupWithApplication("org-b", "my-client", null)).code);
 
         var cache = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
         var (redis, _) = ProtocolTests.FakeDatabase();

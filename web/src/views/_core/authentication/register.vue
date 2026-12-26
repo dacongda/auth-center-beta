@@ -116,7 +116,10 @@ const loading = ref(false);
 
 function goLogin() {
   if (props.isPreview) return;
-  void router.push({ name: 'LoginGroup', params: { groupName: groupName.value } });
+  const requested = typeof route.params.groupName === 'string' ? route.params.groupName : null;
+  void router.push(requested
+    ? { name: 'LoginGroup', params: { groupName: requested } }
+    : { name: 'Login' });
 }
 
 /** 发送邮箱 / 短信验证码，返回后端下发的验证码 Id（提交注册时回传） */
@@ -226,16 +229,17 @@ onMounted(async () => {
     return;
   }
 
-  groupName.value = (route.params.groupName as string) || 'built-in';
+  const requested = typeof route.params.groupName === 'string' ? route.params.groupName : undefined;
+  groupName.value = requested ?? 'built-in';
 
   try {
-    const loaded = await authStore.loadGroupApplication(groupName.value);
+    const loaded = await authStore.loadGroupApplication(requested);
     group.value = loaded;
     if (!loaded?.defaultApplication) {
       loadError.value = t('auth.registerPage.groupNoDefaultApplication');
       return;
     }
-    groupName.value = loaded.name;
+    groupName.value = loaded.name || groupName.value;
   } catch {
     loadError.value = t('auth.registerPage.groupLoadFailed');
   } finally {

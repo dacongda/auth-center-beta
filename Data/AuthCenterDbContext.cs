@@ -22,6 +22,7 @@ namespace AuthCenter.Data
         public DbSet<VirtualGroup> VirtualGroups { get; set; } = default!;
         public DbSet<Provider> Provider { get; set; } = default!;
         public DbSet<FeatureChange> FeatureChanges { get; set; } = default!;
+        public DbSet<SystemSetting> SystemSettings { get; set; } = default!;
         public DbSet<PaymentBinding> PaymentBindings { get; set; } = default!;
         public DbSet<PaymentTicket> PaymentTickets { get; set; } = default!;
         public DbSet<PaymentEvent> PaymentEvents { get; set; } = default!;
@@ -60,6 +61,14 @@ namespace AuthCenter.Data
             modelBuilder.Entity<PaymentOrder>().HasIndex(o => o.CreatedAt);
             modelBuilder.Entity<PaymentNotification>().HasIndex(n => n.OrderNo).IsUnique();
             modelBuilder.Entity<PaymentNotification>().HasIndex(n => new { n.DeliveredAt, n.NextAttemptAt });
+            modelBuilder.Entity<SystemSetting>(setting =>
+            {
+                setting.HasKey(s => s.Id);
+                setting.Property(s => s.Id).ValueGeneratedNever();
+                setting.Property(s => s.AllowUserChoice).HasDefaultValue(false);
+                setting.HasOne(s => s.DefaultLoginGroup).WithMany().HasForeignKey(s => s.DefaultLoginGroupId)
+                    .OnDelete(DeleteBehavior.SetNull);
+            });
             modelBuilder.Entity<User>().Property(u => u.SecurityStamp)
                 .IsConcurrencyToken().HasDefaultValueSql("replace(gen_random_uuid()::text, '-', '')");
             modelBuilder.Entity<User>().Property(u => u.PasswordIsInitial).HasDefaultValue(false);

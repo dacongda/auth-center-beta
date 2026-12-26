@@ -62,7 +62,10 @@ const captchaId = ref('');
 const captchaCode = ref('');
 
 function goLogin() {
-  void router.push({ name: 'LoginGroup', params: { groupName: groupName.value } });
+  const requested = typeof route.params.groupName === 'string' ? route.params.groupName : null;
+  void router.push(requested
+    ? { name: 'LoginGroup', params: { groupName: requested } }
+    : { name: 'Login' });
 }
 
 async function sendResetLink() {
@@ -103,16 +106,17 @@ async function handleSubmit() {
 }
 
 onMounted(async () => {
-  groupName.value = (route.params.groupName as string) || 'built-in';
+  const requested = typeof route.params.groupName === 'string' ? route.params.groupName : undefined;
+  groupName.value = requested ?? 'built-in';
 
   try {
-    const loaded = await authStore.loadGroupApplication(groupName.value);
+    const loaded = await authStore.loadGroupApplication(requested);
     group.value = loaded;
     if (!loaded?.defaultApplication) {
       loadError.value = t('auth.forgetPage.groupNoDefaultApplication');
       return;
     }
-    groupName.value = loaded.name;
+    groupName.value = loaded.name || groupName.value;
   } catch {
     loadError.value = t('auth.forgetPage.groupLoadFailed');
   } finally {

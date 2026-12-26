@@ -145,7 +145,7 @@ async function handleVerify() {
       password: verifyCodeId,
       loginMethod: curType.value,
       trustMfa: trustMfa.value,
-    }, authStore.oAuthParmsCache ?? {});
+    }, authStore.oAuthParmsCache ?? {}, authStore.mfaLoginOptions ?? {});
   } catch {
     // 不丢弃邮件或短信发码记录，仅清除本次失败的动态口令。
     if (curType.value === 'TOTP') code.value = '';

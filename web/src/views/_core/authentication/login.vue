@@ -137,8 +137,14 @@ function resetChallenge() {
 
 function selectGroup(name: string) {
   if (loading.value || name === groupName.value || !groupOptions.value.some(option => option.value === name)) return;
-  groupName.value = name;
-  resetChallenge();
+  if (route.name === 'SamlLogin' || route.name === 'CasLogin') {
+    // 协议入口把组织名编码在 clientId 路径参数中，跳转到对应组织的登录页并保留查询参数。
+    const clientId = String(route.params.clientId ?? '');
+    void router.push({ name: route.name, params: { clientId: `${clientId}-${name}` }, query: { ...route.query } });
+    return;
+  }
+  // 选定组织后进入该组织的独立登录页（/auth/login/{groupName}），不再在同一页展示组织选择。
+  void router.push({ name: 'LoginGroup', params: { groupName: name }, query: { ...route.query } });
 }
 
 watch(loginMethod, resetChallenge);
@@ -180,6 +186,9 @@ const protocolClientId = computed(() => application.value?.clientId || String(ro
 const protocolRouteClientId = computed(() => group.value?.name && typeof route.params.clientId === 'string'
   ? route.params.clientId : undefined);
 const defaultLoginRoute = computed(() => route.name === 'Login' && !!group.value?.name);
+// 仅显式组织路径或协议入口记录登录组织；裸默认入口不记录，登出后回到 /auth/login 跟随当前默认组织。
+const sessionGroup = computed(() => route.name === 'Login' && !route.query.client_id
+  ? undefined : groupName.value ?? undefined);
 
 const codeRule = computed(() => {
   const methods = (application.value?.loginMethods ?? []).filter((item) => item.name?.toLowerCase() === 'code');
@@ -331,6 +340,7 @@ async function doLogin() {
     const result = await authStore.authLogin(params, oAuthParams, {
       defaultLoginRoute: defaultLoginRoute.value,
       protocolRouteClientId: protocolRouteClientId.value,
+      sessionGroup: sessionGroup.value,
     });
     if (rememberMe.value && account) setStorage(ACCOUNT_KEY, account);
     else removeStorage(ACCOUNT_KEY);
@@ -429,6 +439,7 @@ async function handleThirdParty(provider: Provider) {
       providerName: provider.name,
       rememberMe: rememberMe.value,
       search: Object.fromEntries(searchParams),
+      sessionGroup: sessionGroup.value,
       type: loginType.value,
     });
   } catch {
@@ -453,8 +464,8 @@ async function loadApplication() {
       loadError.value = t('auth.callbackPage.applicationUnavailable');
       return;
     }
-    // 不把没有指定组织的协议入口误当作显式请求 built-in。
-    const requested = route.params.groupName ? String(route.params.groupName) : (clientId ? undefined : 'built-in');
+    // 未指定组织时由后端解析系统设置的默认登录组织（失效时回退 built-in）。
+    const requested = route.params.groupName ? String(route.params.groupName) : undefined;
     const loaded = await authStore.loadGroupApplication(requested, typeof clientId === 'string' ? clientId : undefined);
     if (sequence !== loadSequence) return;
     if (!loaded?.defaultApplication || (!loaded.name && (loaded.loginGroups?.length ?? 0) < 2)) {
@@ -488,7 +499,7 @@ watch(() => route.fullPath, loadApplication, { immediate: true });
       </template>
     </NResult>
     <NFormItem
-      v-else-if="groupOptions.length > 1"
+      v-else-if="groupOptions.length > 1 && !groupName"
       class="login__organization"
       :label="t('auth.loginPage.organization')"
       label-placement="top"

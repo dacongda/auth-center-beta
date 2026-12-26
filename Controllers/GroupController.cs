@@ -69,7 +69,7 @@ namespace AuthCenter.Controllers
 
         [HttpGet("getGroupWithApplication", Name = "GetGroupWithApplication")]
         [AllowAnonymous]
-        public JSONResult GetGroupWithApplication(string? groupName, string? clientId, int? applicationId)
+        public async Task<JSONResult> GetGroupWithApplication(string? groupName, string? clientId, int? applicationId)
         {
             var groups = _authCenterDbContext.PhysicalGroups.AsNoTracking();
             var applications = _authCenterDbContext.Application.AsNoTracking();
@@ -85,15 +85,42 @@ namespace AuthCenter.Controllers
                 if (requested != null && selected is null) return JSONResult.ResponseError("组织不在应用许可列表内或未配置默认应用");
 
                 // A client with several organizations can render its branding before the user chooses.
-                return LoginContext(selected, client, allowed);
+                // Once an organization is selected, the login page is organization-specific and offers no chooser.
+                return LoginContext(selected, client, selected is null ? allowed : null);
             }
 
-            groupName ??= ManagementScope.BuiltInName;
-            var group = groups.FirstOrDefault(g => g.Name == groupName && g.ParentId == 0 && g.DefaultApplicationId != null);
+            Group? group;
+            if (string.IsNullOrWhiteSpace(groupName))
+            {
+                // 裸访问登录页：使用系统设置的默认登录组织，失效时由解析服务回退 built-in。
+                var resolution = await DefaultLoginOrganization.ResolveAsync(_authCenterDbContext);
+                if (resolution.UserChoice)
+                {
+                    var eligible = await DefaultLoginOrganization.EligibleRootsAsync(_authCenterDbContext);
+                    if (eligible.Count == 0) return JSONResult.ResponseError("没有可登录的顶级组织，请联系管理员");
+                    if (eligible.Count > 1)
+                    {
+                        // 未预设组织：先返回可选的顶级组织和平台品牌，用户选择后再加载目标组织的登录配置。
+                        var initial = eligible.FirstOrDefault(g => g.Name == ManagementScope.BuiltInName) ?? eligible[0];
+                        var chooserApp = await applications.FirstOrDefaultAsync(a => a.Id == initial.DefaultApplicationId);
+                        if (chooserApp is null) return JSONResult.ResponseError("应用不存在或未授权该组织");
+                        return LoginContext(null, chooserApp, eligible);
+                    }
+                    group = eligible[0];
+                }
+                else
+                {
+                    group = resolution.Effective is { DefaultApplicationId: not null } effective ? effective : null;
+                }
+            }
+            else
+            {
+                group = await groups.FirstOrDefaultAsync(g => g.Name == groupName && g.ParentId == 0 && g.DefaultApplicationId != null);
+            }
             if (group is null) return JSONResult.ResponseError("群组不存在或未配置默认应用");
             if (applicationId.HasValue && applicationId != group.DefaultApplicationId)
                 applications = applications.ForRoot(_authCenterDbContext, group.Id);
-            var application = applications.FirstOrDefault(app => app.Id == (applicationId ?? group.DefaultApplicationId));
+            var application = await applications.FirstOrDefaultAsync(app => app.Id == (applicationId ?? group.DefaultApplicationId));
             if (application is null) return JSONResult.ResponseError("应用不存在或未授权该组织");
             return LoginContext(group, application);
         }
@@ -192,6 +219,9 @@ namespace AuthCenter.Controllers
             if (renamingRoot)
                 foreach (var child in _authCenterDbContext.VirtualGroups.Where(g => g.RootGroupId == id))
                     GroupHierarchy.SetVirtualChain(child, target);
+            // 目标不再是可登录的顶级组织时，清除指向它的默认登录组织设置。
+            if (!create && (target.ParentId != 0 || target.DefaultApplicationId is null))
+                DefaultLoginOrganization.ClearIfMatches(_authCenterDbContext, target.Id);
             if (create) _authCenterDbContext.Group.Add(target);
             if (moving || enforcingInitialPasswords)
             {
@@ -225,6 +255,7 @@ namespace AuthCenter.Controllers
             if (_authCenterDbContext.VirtualGroups.Any(v => v.RootGroupId == id)) return JSONResult.ResponseError("请先处理虚拟群组");
             if (_authCenterDbContext.User.Any(u => u.GroupId == id)) return JSONResult.ResponseError("请先处理归属用户");
 
+            DefaultLoginOrganization.ClearIfMatches(_authCenterDbContext, id);
             // Deleting a group revokes its access; remove the dead ID from applications so it
             // cannot later hide the app from organization administrators or block a save.
             foreach (var application in _authCenterDbContext.Application.Where(a => a.GroupIds.Contains(id)).ToList())

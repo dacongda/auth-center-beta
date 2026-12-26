@@ -9,9 +9,12 @@ import { t } from '@/locales';
 import { useFeaturesStore } from '@/stores/features';
 import { toast } from '@/utils/toast';
 
+import DefaultLoginOrgCard from './default-login-org-card.vue';
+
 const features = useFeaturesStore();
 const router = useRouter();
 const { payment } = storeToRefs(features);
+const defaultLoginCard = ref<InstanceType<typeof DefaultLoginOrgCard> | null>(null);
 const steps = computed(() => [
   { label: t('system.passwordStep'), done: payment.value?.passwordReady, action: t('system.changePassword'),
     route: { name: 'EditAccount', params: { path: 'SafeInfo' } } },
@@ -29,7 +32,7 @@ const action = computed(() => payment.value?.enabled ? t('system.disable') : t('
 
 async function load() {
   busy.value = true;
-  await features.refresh(undefined, true);
+  await Promise.all([features.refresh(undefined, true), defaultLoginCard.value?.load()]);
   busy.value = false;
 }
 
@@ -59,6 +62,8 @@ onMounted(load);
     <template #extra>
       <NButton :loading="busy" @click="load">{{ t('common.refresh') }}</NButton>
     </template>
+    <div class="system-cards">
+    <DefaultLoginOrgCard ref="defaultLoginCard" />
     <NCard :title="t('menu.payment')">
       <template #header-extra>
         <NSpace align="center">
@@ -100,6 +105,7 @@ onMounted(load);
       </NSpace>
       <NAlert v-else-if="!busy" type="error">{{ t('system.unavailable') }}</NAlert>
     </NCard>
+    </div>
 
     <NModal
       :show="confirming" preset="card" :title="action" style="width: min(440px, 94vw)"
@@ -125,5 +131,11 @@ onMounted(load);
 </template>
 
 <style scoped>
+.system-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 .security-step + .security-step { margin-top: 12px; }
 </style>

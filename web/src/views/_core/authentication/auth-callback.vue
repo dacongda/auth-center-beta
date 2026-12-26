@@ -79,7 +79,11 @@ async function handleCallback() {
     }
 
     const protocolRouteClientId = typeof state.protocolRouteClientId === 'string' ? state.protocolRouteClientId : undefined;
-    const result = await authStore.authLogin(param, search, { defaultLoginRoute: state.defaultLoginRoute === true, protocolRouteClientId });
+    const result = await authStore.authLogin(param, search, {
+      defaultLoginRoute: state.defaultLoginRoute === true,
+      protocolRouteClientId,
+      sessionGroup: typeof state.sessionGroup === 'string' ? state.sessionGroup : undefined,
+    });
     if (result?.requireMfa) {
       await router.push({ name: 'MfaVerify' });
     }
