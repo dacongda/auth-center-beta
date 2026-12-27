@@ -29,6 +29,13 @@ namespace AuthCenter.Models
         public bool AllowBulkSshKeys { get; set; }
         /// <summary>顶级群组的密码策略，适用于整个组织。</summary>
         public bool RequireInitialPasswordChange { get; set; } = true;
+        public string PasswordHashMethod
+        {
+            get => field;
+            set { field = value; PasswordHashMethodProvided = true; }
+        } = PasswordHash.DefaultMethod;
+        [NotMapped, System.Text.Json.Serialization.JsonIgnore, Newtonsoft.Json.JsonIgnore]
+        public bool PasswordHashMethodProvided { get; private set; }
         [Range(PasswordPolicy.DefaultMinLength, 64)]
         public int PasswordMinLength { get; set; } = PasswordPolicy.DefaultMinLength;
         public string[] PasswordRequiredCharacters { get; set; } = PasswordPolicy.DefaultRequiredCharacters();

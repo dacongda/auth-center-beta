@@ -22,6 +22,30 @@ public sealed class GroupHierarchyTests
         .UseNpgsql("Host=offline.invalid;Database=fixture").UseSnakeCaseNamingConvention().Options);
 
     [Fact]
+    public void Only_roots_can_select_a_supported_password_hash_method()
+    {
+        var root = Node(10, "org");
+        var input = Node(10, "renamed");
+        input.PasswordHashMethod = "unknown";
+        Assert.NotNull(GroupHierarchy.Apply([root], root, input));
+        Assert.Equal("org", root.Name);
+        Assert.Equal("bcrypt", root.PasswordHashMethod);
+
+        input.PasswordHashMethod = "pbkdf2-sha512";
+        Assert.Null(GroupHierarchy.Apply([root], root, input));
+        Assert.Equal(input.PasswordHashMethod, root.PasswordHashMethod);
+        Assert.Null(GroupHierarchy.Apply([root], root, Node(10, "org")));
+        Assert.Equal("pbkdf2-sha512", root.PasswordHashMethod);
+
+        var child = Node(20, "department", 10);
+        var edit = Node(20, "department", 10);
+        edit.PasswordHashMethod = "pbkdf2-sha1";
+        Assert.Null(GroupHierarchy.Apply([root, child], child, edit));
+        Assert.Equal("bcrypt", child.PasswordHashMethod);
+        Assert.Equal("pbkdf2-sha512", root.PasswordHashMethod);
+    }
+
+    [Fact]
     public void Creating_a_deep_group_uses_actual_ancestors_and_never_attaches_the_request_graph()
     {
         Group[] groups = [Node(18, "c", 31), Node(31, "b", 22), Node(22, "a", 79), Node(79, "org")];

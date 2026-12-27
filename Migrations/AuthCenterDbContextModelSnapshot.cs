@@ -401,6 +401,9 @@ namespace AuthCenter.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("parent_id");
 
+                    b.Property<string>("PasswordHashMethod").IsRequired().ValueGeneratedOnAdd()
+                        .HasColumnType("text").HasDefaultValue("bcrypt").HasColumnName("password_hash_method");
+
                     b.Property<int>("PasswordMinLength").ValueGeneratedOnAdd()
                         .HasColumnType("integer").HasDefaultValue(8).HasColumnName("password_min_length");
 
@@ -661,6 +664,11 @@ namespace AuthCenter.Migrations
                     b.Property<string>("Password")
                         .HasColumnType("text")
                         .HasColumnName("password");
+
+                    b.Property<string>("PasswordHashMethod").IsRequired().ValueGeneratedOnAdd()
+                        .HasColumnType("text").HasDefaultValue("bcrypt").HasColumnName("password_hash_method");
+
+                    b.Property<string>("PasswordSalt").HasColumnType("text").HasColumnName("password_salt");
 
                     b.Property<bool>("PasswordIsInitial").ValueGeneratedOnAdd()
                         .HasColumnType("boolean").HasDefaultValue(false).HasColumnName("password_is_initial");

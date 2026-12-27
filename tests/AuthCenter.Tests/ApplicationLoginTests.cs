@@ -125,6 +125,40 @@ public sealed class ApplicationLoginTests
     });
 
     [OrganizationDatabaseTests.PostgresFact]
+    public Task Registration_and_admin_reset_use_the_destination_organization_at_write_time() =>
+        OrganizationDatabaseTests.InSchema(async db =>
+    {
+        db.Database.Migrate();
+        var app = await db.Application.SingleAsync();
+        app.ProviderItems.Clear();
+        var root = await db.PhysicalGroups.SingleAsync();
+        root.DisableSignup = false;
+        root.PasswordHashMethod = "pbkdf2-sha512";
+        db.Group.AddRange(new Group { Id = 10, Name = "other", PasswordHashMethod = "pbkdf2-sha256" },
+            new Group { Id = 11, Name = "team", ParentId = 10, TopId = 10 });
+        await db.SaveChangesAsync();
+
+        var cache = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
+        var auth = new AuthController(null!, cache, db, null!, null!, null!, null!);
+        var registration = new RegisterUser { GroupName = root.Name, Id = "member", Name = "Member", Password = "Fixture-initial-42" };
+        Assert.Equal(0, (await auth.Register(registration)).code);
+        var member = await db.User.AsNoTracking().SingleAsync(u => u.Id == registration.Id);
+        Assert.Equal("pbkdf2-sha512", member.PasswordHashMethod);
+        Assert.True(member.VerifyPassword(registration.Password));
+
+        var admin = await db.User.AsNoTracking().Include(u => u.Group).SingleAsync(u => u.Id == "admin");
+        var users = new UserController(null!, cache, db, null!, null!)
+            { ControllerContext = OrganizationDatabaseTests.ConsoleFor(admin) };
+        var reset = new UpdateUserRequest { Id = member.Id, Name = member.Name, GroupId = 11, NewPassword = "Fixture-reset-42" };
+        Assert.Equal(0, (await users.Update(reset)).code);
+        var moved = await db.User.AsNoTracking().SingleAsync(u => u.Id == member.Id);
+        Assert.Equal("pbkdf2-sha256", moved.PasswordHashMethod);
+        Assert.NotEqual(member.PasswordSalt, moved.PasswordSalt);
+        Assert.True(moved.VerifyPassword(reset.NewPassword));
+        Assert.False(moved.VerifyPassword(registration.Password));
+    });
+
+    [OrganizationDatabaseTests.PostgresFact]
     public Task Initial_password_change_uses_the_root_policy_and_requires_a_fresh_login() =>
         OrganizationDatabaseTests.InSchema(async db =>
     {
@@ -134,6 +168,7 @@ public sealed class ApplicationLoginTests
         var app = await db.Application.SingleAsync();
         app.ProviderItems.Clear();
         var root = await db.PhysicalGroups.SingleAsync();
+        root.PasswordHashMethod = "pbkdf2-sha256";
         root.PasswordMinLength = 24;
         root.PasswordRequiredCharacters = ["lowercase"];
         var child = new Group { Id = 42, Name = "department", ParentId = root.Id, TopId = root.Id };
@@ -185,6 +220,8 @@ public sealed class ApplicationLoginTests
         var updated = await db.User.AsNoTracking().SingleAsync(u => u.Id == member.Id);
         Assert.NotEqual(member.SecurityStamp, updated.SecurityStamp);
         Assert.False(updated.PasswordIsInitial);
+        Assert.Equal(root.PasswordHashMethod, updated.PasswordHashMethod);
+        Assert.NotNull(updated.PasswordSalt);
         Assert.True(updated.VerifyPassword(newPassword));
         Assert.False(updated.VerifyPassword(initialPassword));
 

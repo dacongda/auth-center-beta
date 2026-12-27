@@ -63,7 +63,7 @@ public sealed class AccountImportRow
         };
     }
 
-    public User Create(int? groupId, int minimumLength = PasswordPolicy.DefaultMinLength, string[]? requiredCharacters = null)
+    public User Create(int? groupId, PasswordPolicy.Settings? policy = null)
     {
         if (string.IsNullOrWhiteSpace(Name)) throw new ValidationException("新增用户必须提供Name");
         return AccountSecurity.Create(new CreateUserRequest
@@ -77,11 +77,11 @@ public sealed class AccountImportRow
             IsAdmin = IsAdmin ?? false,
             IsForbidden = IsForbidden ?? false,
             GroupId = groupId,
-        }, minimumLength, requiredCharacters);
+        }, policy);
     }
 
     public bool ApplyTo(User user, int? groupId, ClaimsPrincipal caller, bool groupIdProvided = false,
-        int minimumLength = PasswordPolicy.DefaultMinLength, string[]? requiredCharacters = null)
+        PasswordPolicy.Settings? policy = null)
     {
         var request = new UpdateUserRequest
         {
@@ -95,6 +95,6 @@ public sealed class AccountImportRow
         if (groupIdProvided) request.GroupId = groupId;
         if (Email is not null) request.Email = Email;
         if (Phone is not null) request.Phone = Phone;
-        return AccountSecurity.ApplyUpdate(user, request, caller, minimumLength, requiredCharacters);
+        return AccountSecurity.ApplyUpdate(user, request, caller, policy);
     }
 }

@@ -110,7 +110,7 @@ namespace AuthCenter.Controllers
             try
             {
                 var policy = await PasswordPolicy.SettingsAsync(_authCenterDbContext, request.GroupId);
-                _authCenterDbContext.User.Add(AccountSecurity.Create(request, policy.MinimumLength, policy.RequiredCharacters));
+                _authCenterDbContext.User.Add(AccountSecurity.Create(request, policy));
                 await _authCenterDbContext.SaveChangesAsync();
             }
             catch (ValidationException exception)
@@ -207,7 +207,7 @@ namespace AuthCenter.Controllers
                     {
                         var policy = row.Account.Password is null ? PasswordPolicy.DefaultSettings()
                             : await PasswordSettings(groupId.HasValue ? targetGroupId : existing.GroupId);
-                        if (row.Account.ApplyTo(existing, targetGroupId, User, groupId.HasValue, policy.MinimumLength, policy.RequiredCharacters)) changedIds.Add(existing.Id);
+                        if (row.Account.ApplyTo(existing, targetGroupId, User, groupId.HasValue, policy)) changedIds.Add(existing.Id);
                         importedUsers.Add(existing);
                     }
                     else
@@ -215,7 +215,7 @@ namespace AuthCenter.Controllers
                         // New accounts require their own Name and plaintext Password; updates may omit either.
                         if (string.IsNullOrWhiteSpace(row.Account.Name)) throw new ValidationException("新用户姓名不能为空");
                         var policy = await PasswordSettings(targetGroupId);
-                        var added = row.Account.Create(targetGroupId, policy.MinimumLength, policy.RequiredCharacters);
+                        var added = row.Account.Create(targetGroupId, policy);
                         _authCenterDbContext.User.Add(added);
                         importedUsers.Add(added);
                     }
@@ -284,7 +284,7 @@ namespace AuthCenter.Controllers
             {
                 var policy = string.IsNullOrEmpty(request.NewPassword) ? PasswordPolicy.DefaultSettings()
                     : await PasswordPolicy.SettingsAsync(_authCenterDbContext, request.GroupIdProvided ? request.GroupId : oldGroupId);
-                changed = AccountSecurity.ApplyUpdate(user, request, User, policy.MinimumLength, policy.RequiredCharacters);
+                changed = AccountSecurity.ApplyUpdate(user, request, User, policy);
             }
             catch (ValidationException exception) { return JSONResult.ResponseError(exception.Message); }
             List<UserSession> sessions = [];
@@ -341,12 +341,12 @@ namespace AuthCenter.Controllers
             var app = await _authCenterDbContext.Application.FindAsync(authenticatedUser.LoginApplication);
             if (app is null) return JSONResult.ResponseError("认证失效");
 
-            string? passwordHash = null;
+            PasswordHash? passwordHash = null;
             var destination = (request.Type == "Email" ? request.Email : request.Phone)?.Trim() ?? "";
             if (request.Type == "Password")
             {
                 var policy = await PasswordPolicy.SettingsAsync(_authCenterDbContext, curUser.GroupId);
-                try { passwordHash = AccountSecurity.HashPassword(request.NewPassword, policy.MinimumLength, curUser, policy.RequiredCharacters); }
+                try { passwordHash = AccountSecurity.HashPassword(request.NewPassword, policy, curUser); }
                 catch (ValidationException exception) { return JSONResult.ResponseError(exception.Message); }
             }
             else
@@ -377,9 +377,9 @@ namespace AuthCenter.Controllers
                 var affected = await query.ExecuteUpdateAsync(setter =>
                 {
                     setter.SetProperty(u => u.SecurityStamp, stamp).SetProperty(u => u.UpdatedAt, now);
-                    if (request.Type == "Password")
+                    if (passwordHash is not null)
                     {
-                        setter.SetProperty(u => u.Password, passwordHash).SetProperty(u => u.PasswordIsInitial, false);
+                        passwordHash.ApplyTo(setter).SetProperty(u => u.PasswordIsInitial, false);
                     }
                     else if (request.Type == "Email")
                     {

@@ -1,3 +1,4 @@
+using AuthCenter.Services;
 using Microsoft.EntityFrameworkCore;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
@@ -63,6 +64,12 @@ namespace AuthCenter.Models
         [Newtonsoft.Json.JsonIgnore]
         public string? Password { get; set; }
 
+        [XmlIgnore, System.Text.Json.Serialization.JsonIgnore, Newtonsoft.Json.JsonIgnore]
+        public string PasswordHashMethod { get; set; } = PasswordHash.DefaultMethod;
+
+        [XmlIgnore, System.Text.Json.Serialization.JsonIgnore, Newtonsoft.Json.JsonIgnore]
+        public string? PasswordSalt { get; set; }
+
         /// <summary>当前密码由管理员设置，尚未经用户更换。</summary>
         [XmlIgnore, System.Text.Json.Serialization.JsonIgnore, Newtonsoft.Json.JsonIgnore]
         public bool PasswordIsInitial { get; set; }
@@ -124,7 +131,7 @@ namespace AuthCenter.Models
 
         public bool VerifyPassword(string password)
         {
-            return BCrypt.Net.BCrypt.Verify(password, Password);
+            return PasswordHash.Verify(this, password);
         }
 
         public User GetMaskedUser()

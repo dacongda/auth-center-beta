@@ -71,6 +71,7 @@ namespace AuthCenter.Data
             });
             modelBuilder.Entity<User>().Property(u => u.SecurityStamp)
                 .IsConcurrencyToken().HasDefaultValueSql("replace(gen_random_uuid()::text, '-', '')");
+            modelBuilder.Entity<User>().Property(u => u.PasswordHashMethod).HasDefaultValue(PasswordHash.DefaultMethod);
             modelBuilder.Entity<User>().Property(u => u.PasswordIsInitial).HasDefaultValue(false);
 
             modelBuilder.Entity<UserSshKey>(key =>
@@ -85,6 +86,7 @@ namespace AuthCenter.Data
             {
                 group.Property(g => g.AllowBulkSshKeys).HasDefaultValue(false);
                 group.Property(g => g.RequireInitialPasswordChange).HasDefaultValue(true);
+                group.Property(g => g.PasswordHashMethod).HasDefaultValue(PasswordHash.DefaultMethod);
                 group.Property(g => g.PasswordMinLength).HasDefaultValue(PasswordPolicy.DefaultMinLength);
                 group.Property(g => g.PasswordRequiredCharacters).HasDefaultValueSql("ARRAY['uppercase','lowercase','digit','special']::text[]");
                 group.HasDiscriminator(g => g.IsVirtual).HasValue<Group>(false).HasValue<VirtualGroup>(true);
@@ -279,15 +281,16 @@ namespace AuthCenter.Data
                     var defaultUser = context.Set<User>().FirstOrDefault(u => u.Id == "admin");
                     if (defaultUser == null)
                     {
-                        context.Set<User>().Add(new User()
+                        defaultUser = new User
                         {
                             Id = "admin",
                             Name = "admin",
-                            Password = BCrypt.Net.BCrypt.HashPassword(PasswordPolicy.BootstrapPassword),
                             PasswordIsInitial = true,
                             GroupId = defaultGroup.Id,
                             IsAdmin = true
-                        });
+                        };
+                        PasswordHash.Create(PasswordPolicy.BootstrapPassword, defaultGroup.PasswordHashMethod).ApplyTo(defaultUser);
+                        context.Set<User>().Add(defaultUser);
                         context.SaveChanges();
                     }
                     else if (!defaultUser.PasswordIsInitial && PasswordPolicy.IsBootstrapPassword(defaultUser))
