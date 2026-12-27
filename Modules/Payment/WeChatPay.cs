@@ -3,19 +3,20 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 
-internal sealed class WeChatPay(IConfiguration config) : Provider("WeChatPay", config["MerchantId"])
+internal sealed class WeChatPay(IConfiguration config, HttpClient? client = null) : Provider("WeChatPay", config["MerchantId"])
 {
     private static readonly HttpClient Client = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false })
     {
         Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 131072
     };
+    private readonly string mode = config["Mode"] ?? "Native";
     private readonly string? appId = config["AppId"];
     private readonly string? keyId = config["PublicKeyId"];
     private readonly RSAParameters? key = ReadPublicKey(config["PublicKey"]);
     private readonly RSAParameters? privateKey = ReadPrivateKey(config["PrivateKey"]);
     private readonly string? merchantSerial = config["MerchantSerialNo"];
     private readonly byte[] apiKey = Encoding.UTF8.GetBytes(config["ApiV3Key"] ?? "");
-    protected override bool HasKeys => !string.IsNullOrWhiteSpace(appId) && !string.IsNullOrWhiteSpace(keyId)
+    protected override bool HasKeys => mode is "Native" or "H5" && !string.IsNullOrWhiteSpace(appId) && !string.IsNullOrWhiteSpace(keyId)
         && key.HasValue && privateKey.HasValue && apiKey.Length == 32 && !string.IsNullOrWhiteSpace(merchantSerial);
 
     internal override ValueTask<Notice> VerifyAsync(IHeaderDictionary headers, byte[] body, CancellationToken ct)
@@ -57,37 +58,58 @@ internal sealed class WeChatPay(IConfiguration config) : Provider("WeChatPay", c
 
     internal override async ValueTask<CreateResult> CreateAsync(CreateRequest request, CancellationToken ct)
     {
-        const string path = "/v3/pay/transactions/native";
-        var body = JsonSerializer.Serialize(new
+        Require(request.Currency == "CNY" && request.AmountMinor is > 0 and <= int.MaxValue);
+        var h5 = mode == "H5";
+        var path = h5 ? "/v3/pay/transactions/h5" : "/v3/pay/transactions/native";
+        var payload = new Dictionary<string, object?>
         {
-            appid = appId,
-            mchid = Merchant,
-            description = TruncateUtf8Bytes(request.Subject, 127),
-            out_trade_no = request.OrderNo,
-            notify_url = request.NotifyUrl,
-            amount = new { total = request.AmountMinor, currency = request.Currency }
-        });
+            ["appid"] = appId,
+            ["mchid"] = Merchant,
+            ["description"] = TruncateUtf8Bytes(request.Subject, 127),
+            ["out_trade_no"] = request.OrderNo,
+            ["notify_url"] = request.NotifyUrl,
+            ["amount"] = new { total = request.AmountMinor, currency = request.Currency }
+        };
+        if (h5)
+        {
+            Require(IPAddress.TryParse(request.PayerClientIp, out var ip));
+            payload["scene_info"] = new
+            {
+                payer_client_ip = ip!.IsIPv4MappedToIPv6 ? ip.MapToIPv4().ToString() : ip.ToString(),
+                h5_info = new { type = "Wap" }
+            };
+        }
+        var body = JsonSerializer.Serialize(payload);
         using var message = Request(HttpMethod.Post, path, body);
-        using var response = await Client.SendAsync(message, ct);
+        using var response = await (client ?? Client).SendAsync(message, ct);
         response.EnsureSuccessStatusCode();
         var bytes = await response.Content.ReadAsByteArrayAsync(ct);
         VerifyResponse(response, bytes);
-        using var json = JsonDocument.Parse(bytes);
-        return new(request.OrderNo, QrCode: Field(json.RootElement, "code_url"));
+        var result = Json(bytes);
+        if (h5)
+        {
+            var link = Field(result, "h5_url");
+            Require(Uri.TryCreate(link, UriKind.Absolute, out var uri) && uri.Scheme == "https"
+                && uri.Host == "wx.tenpay.com" && uri.IsDefaultPort && uri.UserInfo == "" && uri.Fragment == "");
+            return new(request.OrderNo, Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(
+                link, "redirect_url", request.ReturnUrl));
+        }
+        var qr = Field(result, "code_url");
+        Require(qr.StartsWith("weixin://wxpay/", StringComparison.Ordinal) && qr.Length <= 2000);
+        return new(request.OrderNo, QrCode: qr);
     }
 
     internal override async ValueTask<QueryResult> QueryAsync(QueryRequest request, CancellationToken ct)
     {
         var path = $"/v3/pay/transactions/out-trade-no/{Uri.EscapeDataString(request.OrderNo)}?mchid={Uri.EscapeDataString(Merchant)}";
         using var message = Request(HttpMethod.Get, path, "");
-        using var response = await Client.SendAsync(message, ct);
-        if (response.StatusCode == HttpStatusCode.NotFound)
-            return new("EXPIRED", request.OrderNo, request.Reference);
+        using var response = await (client ?? Client).SendAsync(message, ct);
         response.EnsureSuccessStatusCode();
         var bytes = await response.Content.ReadAsByteArrayAsync(ct);
         VerifyResponse(response, bytes);
-        using var json = JsonDocument.Parse(bytes);
-        var root = json.RootElement;
+        var root = Json(bytes);
+        Require(Field(root, "appid") == appId && Field(root, "mchid") == Merchant
+            && Field(root, "out_trade_no") == request.OrderNo);
         var tradeState = Optional(root, "trade_state");
         var state = tradeState == "SUCCESS" ? "PAID"
             : tradeState is "CLOSED" or "REVOKED" or "PAYERROR" or "REFUND" ? "FAILED" : "PENDING";
@@ -98,7 +120,9 @@ internal sealed class WeChatPay(IConfiguration config) : Provider("WeChatPay", c
             if (amountValue.TryGetProperty("total", out var total)) amount = total.GetInt64();
             currency = Optional(amountValue, "currency");
         }
-        return new(state, request.OrderNo, Optional(root, "transaction_id"), amount, currency);
+        var transaction = Optional(root, "transaction_id");
+        if (state == "PAID") Require(!string.IsNullOrWhiteSpace(transaction) && amount > 0 && currency == "CNY");
+        return new(state, request.OrderNo, transaction, amount, currency);
     }
 
     private HttpRequestMessage Request(HttpMethod method, string path, string body)
@@ -108,6 +132,7 @@ internal sealed class WeChatPay(IConfiguration config) : Provider("WeChatPay", c
         var content = $"{method.Method}\n{path}\n{timestamp}\n{nonce}\n{body}\n";
         var signature = SignRsa(privateKey!.Value, Encoding.UTF8.GetBytes(content));
         var message = new HttpRequestMessage(method, "https://api.mch.weixin.qq.com" + path);
+        message.Headers.Add("Wechatpay-Serial", keyId);
         message.Headers.TryAddWithoutValidation("Accept", "application/json");
         message.Headers.TryAddWithoutValidation("User-Agent", "AuthCenter-Payment/4.0");
         if (method == HttpMethod.Post) message.Content = new StringContent(body, Encoding.UTF8, "application/json");

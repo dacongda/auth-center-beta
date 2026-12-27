@@ -196,7 +196,12 @@ public sealed class PaymentController(AuthCenterDbContext db, PaymentModule modu
             return "默认回调地址未在应用回调地址中登记";
         foreach (var providerId in input.ProviderIds.Distinct())
         {
-            try { await orders.ResolveProvider(providerId, input.ApplicationId, ct); }
+            try
+            {
+                var provider = await orders.ResolveProvider(providerId, input.ApplicationId, ct);
+                if (!PaymentOrderService.SupportsAmount(provider.SubType, input.Currency, input.AmountMinor))
+                    return "支付方式不支持该金额或币种";
+            }
             catch (PaymentOrderException ex) { return ex.Message; }
         }
         return null;

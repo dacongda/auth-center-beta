@@ -46,7 +46,7 @@ A single ASP.NET Core 10 service hosts the Vue 3 login pages, admin console, and
   - **CAPTCHA**: Built-in image CAPTCHA, hCaptcha, reCAPTCHA v2, Cloudflare Turnstile, Aliyun Captcha, and Tencent TSec.
   - **Email & SMS**: SMTP (MailKit), Twilio, and Tencent Cloud SMS.
   - **File Storage**: Local filesystem or S3-compatible object storage.
-  - **Payment Center**: Optional isolated `payment-v4` process with encrypted provider instances, application-defined and catalog products, temporary checkout tokens, app webhooks/polling, tickets, and admin order tracking. See the [payment module guide](./docs/payment-module.md).
+  - **Payment Center**: Supports Alipay desktop and in-person QR payments, WeChat Pay Native and H5, Stripe and PayPal. Optional isolated `payment-v4` process with encrypted provider instances, application-defined and catalog products, temporary checkout tokens, app webhooks/polling, tickets, and admin order tracking. See the [payment module guide](./docs/payment-module.md).
 
 </details>
 

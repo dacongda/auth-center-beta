@@ -517,6 +517,7 @@ test('Payment rejects stale provider and callback versions', async t => {
 test('Payment products support creating, editing and deleting with configured provider filtering', async t => {
   const { api, page, login, button, capture, go } = await fixture(t);
   paymentData(api);
+  Object.assign(api['modules/payment/providers'].items[2], { configured: true, applicationId: 1 });
   await login('/workspace');
   await go('/payment/products');
   const table = page.locator('.app-table');
@@ -530,7 +531,15 @@ test('Payment products support creating, editing and deleting with configured pr
   const providerOptions = page.locator('.n-base-select-option:visible');
   await providerOptions.filter({ hasText: 'Online' }).waitFor();
   assert.equal(await providerOptions.filter({ hasText: 'ali' }).count(), 0);
+  await providerOptions.filter({ hasText: 'wx-1' }).click();
+  await modal.locator('.n-select').nth(1).click();
+  await page.locator('.n-base-select-option:visible').filter({ hasText: 'USD' }).click();
+  await modal.locator('.n-select').nth(2).click();
+  await providerOptions.filter({ hasText: 'Online' }).waitFor();
+  assert.equal(await providerOptions.filter({ hasText: 'wx-1' }).count(), 0);
   await providerOptions.filter({ hasText: 'Online' }).click();
+  await modal.locator('.n-select').nth(1).click();
+  await page.locator('.n-base-select-option:visible').filter({ hasText: 'CNY' }).click();
   await modal.getByLabel('名称').fill('Annual');
   await modal.getByLabel('描述').fill('Annual plan');
   await modal.getByLabel('金额（最小货币单位）').fill('2025');
@@ -2511,4 +2520,56 @@ test('Only top-level group forms send password policy settings', async t => {
   assert.equal(child.id, 2);
   assert.equal(child.parentId, 1);
   assert.ok(!('requireInitialPasswordChange' in child || 'passwordMinLength' in child || 'passwordRequiredCharacters' in child));
+});
+
+for (const [channel, label, original, mode, choice] of [
+  ['Alipay', '支付宝', '电脑网站支付', 'Precreate', '当面付扫码支付'],
+  ['WeChatPay', '微信支付', 'Native 扫码支付', 'H5', 'H5 支付'],
+]) {
+  test(`Payment editor defaults and saves ${channel} mode`, async t => {
+    const { api, login, page, capture, button } = await fixture(t);
+    paymentData(api);
+    await login('/payment/providers');
+    await button('新增支付提供商').click();
+    const modal = page.locator('.n-modal');
+    await modal.locator('.n-select').first().click();
+    await page.locator('.n-base-select-option:visible').filter({ hasText: label }).click();
+    await modal.getByText(original, { exact: true }).click();
+    await page.locator('.n-base-select-option:visible').filter({ hasText: choice }).click();
+    for (const input of await modal.locator('.n-input input, .n-input textarea').all()) {
+      if (await input.isVisible()) await input.fill('fixture');
+    }
+    const request = await capture('modules/payment/providers', () => button('保存').click());
+    assert.equal(request.channel, channel);
+    assert.equal(request.settings.Mode, mode);
+    assert.ok(!('LiveMode' in request.settings));
+  });
+}
+
+test('WeChat H5 renews stale links and sends only the checkout origin as referrer', async t => {
+  const { api, go, page, button } = await fixture(t);
+  api['pay/checkout/private_token'] = {
+    orderNo: 'po_123456', subject: 'Coffee', amountMinor: 1234, currency: 'CNY', status: 'PAYING',
+    providerId: 9, providerName: 'WeChat H5', providerChannel: 'WeChatPay', providers: [],
+  };
+  let issued = 0;
+  api['pay/checkout/private_token/pay'] = () => ({
+    status: 'PAYING', redirectUrl: 'https://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb?prepay_id=' + (++issued),
+  });
+  await page.route('https://wx.tenpay.com/**', route => route.fulfill({ body: 'ok' }));
+  await page.route('**/pay/checkout?token=*', route => route.fulfill({
+    path: resolve(dist, 'index.html'), headers: { 'Referrer-Policy': 'no-referrer' },
+  }));
+  await go('/pay/checkout?token=private_token');
+  await page.evaluate(() => { const now = Date.now(); Date.now = () => now + 301000; });
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/private_token/pay')),
+    button('继续前往支付').click(),
+  ]);
+  assert.equal(issued, 2);
+  const [request] = await Promise.all([
+    page.waitForRequest('https://wx.tenpay.com/**'), button('继续前往支付').click(),
+  ]);
+  assert.equal(new URL(request.url()).searchParams.get('prepay_id'), '2');
+  assert.equal(request.headers().referer, origin + '/');
 });

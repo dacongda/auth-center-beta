@@ -29,6 +29,7 @@ const redirecting = ref(false);
 const waiting = ref(false);
 const continueUrl = ref('');
 const invalidRedirect = ref(false);
+let h5Deadline = 0;
 const pollTimedOut = ref(false);
 const POLL_INTERVAL = 2000;
 const MAX_POLL_MS = 5 * 60_000;
@@ -124,6 +125,7 @@ function applyRedirect(url: string | null | undefined) {
   }
   invalidRedirect.value = false;
   continueUrl.value = url;
+  h5Deadline = new URL(url).origin === 'https://wx.tenpay.com' ? Date.now() + 290_000 : 0;
 }
 
 function continueToPayment() {
@@ -131,6 +133,19 @@ function continueToPayment() {
   if (!isHttpUrl(continueUrl.value)) {
     continueUrl.value = '';
     invalidRedirect.value = true;
+    return;
+  }
+  if (h5Deadline) {
+    if (Date.now() >= h5Deadline) {
+      void load();
+      return;
+    }
+    // WeChat checks the registered origin. Never send the checkout token as a referrer.
+    const link = document.createElement('a');
+    link.href = continueUrl.value;
+    link.referrerPolicy = 'strict-origin';
+    redirecting.value = true;
+    link.click();
     return;
   }
   redirecting.value = true;
@@ -144,6 +159,9 @@ function onPageShow(event: PageTransitionEvent) {
 
 function applyAttempt(attempt: PayAttempt) {
   if (checkout.value && attempt.status) checkout.value.status = attempt.status;
+  if (checkout.value && (attempt.qrCode || attempt.redirectUrl)) {
+    checkout.value.providerId ??= selectedProviderId.value;
+  }
   const status = String(attempt.status ?? checkout.value?.status ?? '').toUpperCase();
   if (status === 'PAID') {
     stopPolling();
@@ -380,7 +398,7 @@ const qrLink = computed(() => (/^(https?:|weixin:|alipays?:)/i.test(qrCode.value
       <NAlert v-if="payError" class="pay-alert" type="error" :bordered="false">
         {{ payError }}
       </NAlert>
-      <div v-if="qrCode" class="pay-qr">
+      <div v-if="qrCode && !terminalStatus" class="pay-qr">
         <p>{{ t('pay.scanToPay') }}</p>
         <img v-if="qrImage" :src="qrImage" :alt="t('pay.scanToPay')" class="pay-qr__image" />
         <a v-if="qrLink" :href="qrLink" target="_blank" rel="noopener noreferrer">{{ t('pay.qrCodeLink') }}</a>

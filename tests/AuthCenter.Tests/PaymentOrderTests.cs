@@ -5,6 +5,7 @@ using AuthCenter.Controllers;
 using AuthCenter.ViewModels;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,9 +22,11 @@ public sealed class PaymentOrderTests
 {
     private sealed class Channels : HttpMessageHandler, IHttpClientFactory
     {
+        public PaymentModule.Notification? Notice { get; set; }
+        public List<JsonElement> H5Requests { get; } = [];
         public string QueryStatus { get; set; } = "PAID";
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
             var body = path.StartsWith("/create/")
@@ -32,13 +35,24 @@ public sealed class PaymentOrderTests
                     ? $$"""{"status":"{{QueryStatus}}","reference":"cs_test","transactionId":"txn_1","amountMinor":1000,"currency":"CNY"}"""
                     : path == "/health" ? "payment-v4"
                     : """[{"channel":"Stripe","merchant":"acct_1","configured":true}]""";
+            if (path.StartsWith("/verify/")) body = JsonSerializer.Serialize(Notice);
+            if (path.StartsWith("/create/WeChatPay/"))
+            {
+                var create = JsonElement.Parse(await request.Content!.ReadAsByteArrayAsync(cancellationToken)).GetProperty("create");
+                H5Requests.Add(create);
+                body = JsonSerializer.Serialize(new
+                {
+                    reference = create.GetProperty("orderNo").GetString(),
+                    redirectUrl = $"https://wx.tenpay.com/pay?prepay_id={H5Requests.Count}"
+                });
+            }
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(body, Encoding.UTF8,
                     path == "/health" ? "text/plain" : "application/json")
             };
             response.Headers.Add("X-Module-Contract", "payment-v4");
-            return Task.FromResult(response);
+            return response;
         }
     }
 
@@ -127,5 +141,82 @@ public sealed class PaymentOrderTests
         Assert.Equal("APP_TICKET", productOrder.ReturnMode);
         Assert.Equal("state-1", productOrder.State);
         await Assert.ThrowsAsync<PaymentOrderException>(() => orders.CreateProductOrder(product, 999, null, null, null, 100, "p-2", null, default));
+    });
+
+    [PostgresFact]
+    public Task WeChat_H5_reissues_only_the_link_and_keeps_the_order_and_provider() => InSchema(async db =>
+    {
+        db.Database.Migrate();
+        var app = await db.Application.AsNoTracking().FirstAsync();
+        db.Provider.Add(new Provider { Id = 50, Name = "wx", Type = "Payment", SubType = "WeChatPay",
+            PaymentInstance = Guid.NewGuid(), PaymentSettings = "sealed", PaymentMerchant = "123" });
+        db.PaymentBindings.Add(new PaymentBinding { ProviderId = 50, ApplicationId = app.Id });
+        await db.SaveChangesAsync();
+        using var channels = new Channels();
+        var orders = Service(db, channels);
+        await Assert.ThrowsAsync<PaymentOrderException>(() => orders.CreateAppOrder(app, "usd", 1000, "USD", "Coffee",
+            "", 50, "", "", default));
+        var order = await orders.CreateAppOrder(app, "h5", 1000, "CNY", "Coffee", "", 50, "", "", default);
+        var token = orders.Sessions.CheckoutToken(order);
+        foreach (var ip in new[] { "192.0.2.8", "192.0.2.9" })
+        {
+            var (status, link) = await orders.PayAsync(order, token, 50, default, ip);
+            Assert.Equal(200, status);
+            Assert.Equal($"https://wx.tenpay.com/pay?prepay_id={channels.H5Requests.Count}", link!.RedirectUrl);
+            Assert.Equal(ip, channels.H5Requests.Last().GetProperty("payerClientIp").GetString());
+            Assert.Equal(order.OrderNo, order.ProviderReference);
+            Assert.Null(order.ProviderRedirectUrl);
+            Assert.Equal("PAYING", order.Status);
+        }
+        Assert.Equal(2, channels.H5Requests.Count);
+        Assert.Single(await db.PaymentOrders.ToListAsync());
+        await Assert.ThrowsAsync<PaymentOrderException>(() => orders.PayAsync(order, token, 51, default, "192.0.2.8"));
+        await orders.MarkPaidAsync(order, "tx", default);
+        Assert.Null((await orders.PayAsync(order, token, 50, default, "192.0.2.8")).Result!.RedirectUrl);
+        Assert.Equal(2, channels.H5Requests.Count);
+    });
+
+    [PostgresFact]
+    public Task Channel_notifications_match_order_amount_and_currency_and_ack_duplicates_once() => InSchema(async db =>
+    {
+        db.Database.Migrate();
+        var app = await db.Application.AsNoTracking().FirstAsync();
+        using var channels = new Channels();
+        var orders = Service(db, channels);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["Modules:Payment:Endpoint"] = "http://payment:8080" }).Build();
+        var controller = new PaymentController(db, new PaymentModule(config, channels), config, orders)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        foreach (var channel in new[] { "Alipay", "WeChatPay" })
+        {
+            var id = channel == "Alipay" ? 50 : 51;
+            var binding = new PaymentBinding { ProviderId = id, ApplicationId = app.Id };
+            db.Provider.Add(new Provider { Id = id, Name = channel, Type = "Payment", SubType = channel,
+                PaymentInstance = Guid.NewGuid(), PaymentSettings = "sealed", PaymentMerchant = "123" });
+            db.PaymentBindings.Add(binding);
+            await db.SaveChangesAsync();
+            var order = await orders.CreateAppOrder(app, channel, 1000, "CNY", "Coffee", "", id, "",
+                "https://shop.example/notify", default);
+            var notice = new PaymentModule.Notification("123", "event", channel == "Alipay" ? "TRADE_SUCCESS" : "TRANSACTION.SUCCESS",
+                "tx", order.OrderNo, 1000, "CNY", true);
+            async Task Deliver(PaymentModule.Notification input)
+            {
+                channels.Notice = input;
+                var response = await controller.Notify(channel, binding.CallbackId, default);
+                if (channel == "Alipay") Assert.Equal("success", Assert.IsType<ContentResult>(response).Content);
+                else Assert.IsType<NoContentResult>(response);
+                db.ChangeTracker.Clear();
+            }
+            await Deliver(notice with { EventId = "amount", AmountMinor = 999 });
+            await Deliver(notice with { EventId = "currency", Currency = "USD" });
+            Assert.Equal("PENDING", (await db.PaymentOrders.FindAsync(order.OrderNo))!.Status);
+            await Deliver(notice);
+            await Deliver(notice);
+            Assert.Equal("PAID", (await db.PaymentOrders.FindAsync(order.OrderNo))!.Status);
+            Assert.Equal(1, await db.PaymentNotifications.CountAsync(n => n.OrderNo == order.OrderNo));
+            Assert.Equal(1, await db.PaymentEvents.CountAsync(e => e.Channel == channel && e.EventId == "event"));
+        }
     });
 }
