@@ -13,6 +13,12 @@
 3. 在「支付中心 → 支付提供商」复制绑定后生成的 `/api/modules/payment/notify/{channel}/{callbackId}` 地址，在渠道后台或下单请求中设置通知地址。没有公网基址时需补全 HTTPS 域名。反向代理须保留请求体和签名头。
 4. 「回调记录」显示最新 100 条验签通过的事件。按渠道、商户、通知 ID 去重，成功落库或已接收才应答成功。支付宝返回纯文本 `success`，其他渠道返回 HTTP 204。
 
+## 支付宝和微信支付
+
+在「支付中心 → 支付提供商」选择渠道及支付方式。支付宝默认电脑网站支付，可改为当面付扫码支付。微信支付默认 Native 扫码支付，可改为 H5 支付。两种渠道均只支持人民币。需要同时开放扫码和网页支付时，分别新增实例并用展示名称标明用途，再绑定应用和商品。
+
+微信 H5 适用于手机外部浏览器，需登记收银台域名并正确传递用户 IP。具体参数、官方文档和代理设置见[支付服务说明](../Modules/Payment/README.md#支付宝与微信支付的下单方式)。保存配置只校验字段和密钥格式，不能证明商户已开通相应产品。
+
 ## 两种支付模式
 
 - **应用定义商品**：应用后端使用现有 `ClientId` / `ClientSecret`（HTTP Basic），调用 `POST /api/payment/app/orders` 提交应用订单号、金额（最小货币单位）、币种、商品名、`providerId`、可选 `returnUrl`/`notifyUrl`，获得 `checkoutUrl`。用户支付后，应用通过 `GET /api/payment/app/orders/{orderNo}` 或 `POST .../sync` 轮询；配置了 `notifyUrl` 时中心会推送 HMAC 签名的 `payment.succeeded` webhook（签名头 `X-Pay-Signature: t=...,v1=...`，使用应用 `ClientSecret` 对 `t.payload` 做 HMAC-SHA256）。

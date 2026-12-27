@@ -7,7 +7,7 @@ internal sealed record Notice(string EventId, string EventType, string Transacti
     string? Reference = null, long? AmountMinor = null, string? Currency = null, bool Paid = false);
 
 internal sealed record CreateRequest(string OrderNo, long AmountMinor, string Currency,
-    string Subject, string ReturnUrl, string NotifyUrl, string? CancelUrl = null);
+    string Subject, string ReturnUrl, string NotifyUrl, string? CancelUrl = null, string? PayerClientIp = null);
 internal sealed record CreateResult(string Reference, string? RedirectUrl = null, string? QrCode = null);
 internal sealed record QueryRequest(string Reference, string OrderNo);
 internal sealed record QueryResult(string Status, string? Reference = null, string? TransactionId = null,
@@ -37,6 +37,9 @@ internal abstract class Provider(string channel, string? merchant)
             "WeChatPay" => ["MerchantId", "AppId", "PublicKeyId", "PublicKey", "ApiV3Key", "MerchantSerialNo", "PrivateKey"],
             _ => []
         };
+        // Keep sealed settings from before mode selection readable.
+        if (channel is "Alipay" or "WeChatPay" && settings.ContainsKey("Mode"))
+            fields = [.. fields, "Mode"];
         if (settings.Count != fields.Length || fields.Any(field =>
         {
             if (!settings.TryGetValue(field, out var value) || string.IsNullOrWhiteSpace(value) || value.Length > 8192)

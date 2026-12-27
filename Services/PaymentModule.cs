@@ -71,13 +71,14 @@ public sealed class PaymentModule(IConfiguration configuration, IHttpClientFacto
 
     public async Task<(int Status, CreateResult? Result)> CreateAsync(string channel, Guid instance,
         string? protectedSettings, string orderNo, long amountMinor, string currency, string subject,
-        string returnUrl, string notifyUrl, string? cancelUrl, CancellationToken ct)
+        string returnUrl, string notifyUrl, string? cancelUrl, CancellationToken ct, string? payerClientIp = null)
     {
         if (_endpoint == null || !KnownChannel(channel) || string.IsNullOrEmpty(protectedSettings)) return (404, null);
         return await PostAsync<CreateResult>($"create/{channel}/{instance:N}", new
         {
             protectedSettings,
-            create = new { orderNo, amountMinor, currency, subject, returnUrl, notifyUrl, cancelUrl }
+            create = new { orderNo, amountMinor, currency, subject, returnUrl, notifyUrl, cancelUrl,
+                payerClientIp = channel == "WeChatPay" ? payerClientIp : null }
         }, ct);
     }
 

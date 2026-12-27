@@ -74,7 +74,7 @@ public sealed class PaymentStoreController(AuthCenterDbContext db, PaymentModule
         if (order.ProviderId == null && order.ProductId != null)
         {
             var product = await db.PaymentProducts.AsNoTracking().SingleOrDefaultAsync(p => p.Id == order.ProductId, ct);
-            if (product != null) choices.AddRange(await AvailableProviders(product, ct));
+            if (product != null) choices.AddRange(await AvailableProviders(product, ct, order.Currency, order.AmountMinor));
         }
         return Ok(JSONResult.ResponseOk(new
         {
@@ -99,7 +99,7 @@ public sealed class PaymentStoreController(AuthCenterDbContext db, PaymentModule
             return StatusCode(410, JSONResult.ResponseError("支付会话已过期"));
         try
         {
-            var (status, result) = await orders.PayAsync(order, token, input.ProviderId, ct);
+            var (status, result) = await orders.PayAsync(order, token, input.ProviderId, ct, HttpContext.Connection.RemoteIpAddress?.ToString());
             if (status != 200 || result == null)
                 return StatusCode(status, JSONResult.ResponseError("支付渠道暂不可用"));
             return Ok(JSONResult.ResponseOk(new
@@ -168,12 +168,12 @@ public sealed class PaymentStoreController(AuthCenterDbContext db, PaymentModule
     {
         publicId = product.PublicId, name = product.Name, description = product.Description,
         amountMinor = product.AmountMinor, currency = product.Currency,
-        defaultReturnMode = product.DefaultReturnMode, providers = await AvailableProviders(product, ct)
+        defaultReturnMode = product.DefaultReturnMode, providers = await AvailableProviders(product, ct, product.Currency, product.AmountMinor)
     };
 
-    private async Task<List<ProviderChoice>> AvailableProviders(PaymentProduct product, CancellationToken ct)
+    private async Task<List<ProviderChoice>> AvailableProviders(PaymentProduct product, CancellationToken ct, string currency, long amountMinor)
     {
-        return await (from provider in db.Provider.AsNoTracking()
+        var choices = await (from provider in db.Provider.AsNoTracking()
                       join binding in db.PaymentBindings.AsNoTracking() on provider.Id equals binding.ProviderId
                       where provider.Type == "Payment" && product.ProviderIds.Contains(provider.Id)
                             && provider.PaymentInstance != null && provider.PaymentSettings != null
@@ -181,5 +181,6 @@ public sealed class PaymentStoreController(AuthCenterDbContext db, PaymentModule
                       orderby provider.Id
                       select new ProviderChoice(provider.Id, provider.Name, provider.DisplayName, provider.SubType))
             .ToListAsync(ct);
+        return choices.Where(p => PaymentOrderService.SupportsAmount(p.Channel, currency, amountMinor)).ToList();
     }
 }

@@ -19,6 +19,13 @@ public sealed class PaymentOrderService(AuthCenterDbContext db, PaymentModule mo
     public PaymentSessions Sessions => sessions;
 
     public static bool IsCurrency(string? currency) => currency is { Length: 3 } && currency.All(char.IsAsciiLetterUpper);
+    public static bool SupportsAmount(string? channel, string currency, long amountMinor) => channel switch
+    {
+        "Alipay" => currency == "CNY",
+        "WeChatPay" => currency == "CNY" && amountMinor <= int.MaxValue,
+        _ => true
+    };
+
     public static bool IsReturnMode(string? mode) => mode is AppTicket or CenterResult;
     public static bool IsAllowedReturnUrl(Application app, string url) => RedirectUriPolicy.IsAllowed(url, app.RedirectUrls);
 
@@ -92,7 +99,8 @@ public sealed class PaymentOrderService(AuthCenterDbContext db, PaymentModule mo
     {
         // 在写入前验证配置，避免留下无法进入收银台的订单。
         PublicBase();
-        if (order.AmountMinor is <= 0 or > MaxAmount || !IsCurrency(order.Currency))
+        if (order.AmountMinor is <= 0 or > MaxAmount || !IsCurrency(order.Currency)
+            || !SupportsAmount(order.ProviderChannel, order.Currency, order.AmountMinor))
             throw new PaymentOrderException("订单金额或币种无效");
         if (order.AppOrderNo?.Length > 128 || order.BuyerId?.Length > 128 || order.State?.Length > 256)
             throw new PaymentOrderException("应用订单号、购买者标识或附加状态过长");
@@ -151,15 +159,20 @@ public sealed class PaymentOrderService(AuthCenterDbContext db, PaymentModule mo
     private static (int, PaymentModule.CreateResult?) CurrentPayment(PaymentOrder order) => order.Status switch
     {
         Paid => (200, new(order.ProviderReference ?? "")),
-        Paying when order.ProviderReference != null => (200, new(order.ProviderReference, order.ProviderRedirectUrl, order.ProviderQrCode)),
+        Paying when order.ProviderReference != null && (order.ProviderRedirectUrl != null || order.ProviderQrCode != null)
+            => (200, new(order.ProviderReference, order.ProviderRedirectUrl, order.ProviderQrCode)),
         _ => (409, null)
     };
 
     public async Task<(int Status, PaymentModule.CreateResult? Result)> PayAsync(PaymentOrder order, string token,
-        int? providerId, CancellationToken ct)
+        int? providerId, CancellationToken ct, string? payerClientIp = null)
     {
         if (order.CheckoutTokenExpiresAt <= DateTime.UtcNow || order.CheckoutTokenHash != PaymentSessions.Hash(token)) return (410, null);
-        if (order.Status != Pending) return CurrentPayment(order);
+        // H5 links expire in five minutes and depend on the payer's IP. Only persist the
+        // order reference. A fresh checkout can request another link for the same order.
+        var refreshH5 = order is { Status: Paying, ProviderChannel: "WeChatPay", ProviderReference: not null,
+            ProviderQrCode: null, ProviderRedirectUrl: null };
+        if (order.Status != Pending && !refreshH5) return CurrentPayment(order);
         Provider provider;
         var selectedAtCheckout = order.ProviderId == null;
         if (order.ProviderId is int selected)
@@ -174,11 +187,15 @@ public sealed class PaymentOrderService(AuthCenterDbContext db, PaymentModule mo
             if (product == null || product.ApplicationId != order.ApplicationId) throw new PaymentOrderException("商品不存在");
             provider = await ResolveProductProvider(product, providerId.Value, ct);
         }
+        if (!SupportsAmount(provider.SubType, order.Currency, order.AmountMinor))
+            throw new PaymentOrderException("支付方式不支持该金额或币种");
         var callback = await db.PaymentBindings.AsNoTracking().SingleOrDefaultAsync(b => b.ProviderId == provider.Id
             && b.ApplicationId == order.ApplicationId && b.IsActive, ct) ?? throw new PaymentOrderException("支付提供商未绑定");
         var origin = PublicBase();
         var row = db.PaymentOrders.Where(o => o.OrderNo == order.OrderNo);
-        var claimed = await row.Where(o => o.Status == Pending && o.CheckoutTokenHash == order.CheckoutTokenHash
+        var claimed = await row.Where(o => (refreshH5
+                ? o.Status == Paying && o.ProviderReference == order.ProviderReference && o.UpdatedAt == order.UpdatedAt
+                : o.Status == Pending) && o.CheckoutTokenHash == order.CheckoutTokenHash
                 && o.CheckoutTokenExpiresAt > DateTime.UtcNow)
             .ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, Paying)
                 .SetProperty(o => o.ProviderId, provider.Id).SetProperty(o => o.ProviderChannel, provider.SubType)
@@ -198,7 +215,7 @@ public sealed class PaymentOrderService(AuthCenterDbContext db, PaymentModule mo
                 provider.PaymentSettings, order.OrderNo, order.AmountMinor, order.Currency, order.Subject,
                 $"{origin}/api/pay/provider-return/{order.OrderNo}?token={Uri.EscapeDataString(token)}",
                 $"{origin}/api/modules/payment/notify/{provider.SubType}/{callback.CallbackId:N}",
-                CheckoutUrl(token) + "&cancelled=1", CancellationToken.None);
+                CheckoutUrl(token) + "&cancelled=1", CancellationToken.None, payerClientIp);
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
         {
@@ -207,11 +224,12 @@ public sealed class PaymentOrderService(AuthCenterDbContext db, PaymentModule mo
             await db.Entry(order).ReloadAsync(CancellationToken.None);
             return (503, null);
         }
+        var ephemeral = provider.SubType == "WeChatPay" && result?.RedirectUrl != null;
         if (status == 200 && !string.IsNullOrWhiteSpace(result?.Reference))
         {
             await row.Where(o => o.ProviderReference == null && (o.Status == Paying || o.Status == Paid))
                 .ExecuteUpdateAsync(s => s.SetProperty(o => o.ProviderReference, result.Reference)
-                    .SetProperty(o => o.ProviderRedirectUrl, o => o.Status == Paying ? result.RedirectUrl : null)
+                    .SetProperty(o => o.ProviderRedirectUrl, o => o.Status == Paying && !ephemeral ? result.RedirectUrl : null)
                     .SetProperty(o => o.ProviderQrCode, o => o.Status == Paying ? result.QrCode : null)
                     .SetProperty(o => o.UpdatedAt, DateTime.UtcNow));
         }
@@ -220,7 +238,11 @@ public sealed class PaymentOrderService(AuthCenterDbContext db, PaymentModule mo
             await ReleaseClaimAsync(order.OrderNo, selectedAtCheckout);
         }
         await db.Entry(order).ReloadAsync();
-        return order.Status == Pending ? (status == 400 ? 400 : 503, null) : CurrentPayment(order);
+        if (order.Status == Paying && ephemeral && order.ProviderReference == result!.Reference)
+            return (200, result);
+        if (order.Status == Pending || refreshH5 && order.Status == Paying)
+            return (status == 400 ? 400 : 503, null);
+        return CurrentPayment(order);
     }
 
     private Task<int> ReleaseClaimAsync(string orderNo, bool clearProvider) => db.PaymentOrders.Where(o => o.OrderNo == orderNo

@@ -8,8 +8,8 @@ import { t } from '@/locales';
 const fields = {
   Stripe: ['AccountId', 'WebhookSecret', 'LiveMode', 'SecretKey'],
   PayPal: ['MerchantId', 'WebhookId', 'ClientId', 'ClientSecret', 'Environment'],
-  WeChatPay: ['MerchantId', 'AppId', 'PublicKeyId', 'PublicKey', 'ApiV3Key', 'MerchantSerialNo', 'PrivateKey'],
-  Alipay: ['SellerId', 'AppId', 'PublicKey', 'PrivateKey'],
+  WeChatPay: ['Mode', 'MerchantId', 'AppId', 'PublicKeyId', 'PublicKey', 'ApiV3Key', 'MerchantSerialNo', 'PrivateKey'],
+  Alipay: ['Mode', 'SellerId', 'AppId', 'PublicKey', 'PrivateKey'],
 };
 type Channel = keyof typeof fields;
 
@@ -33,9 +33,19 @@ const valid = computed(() => !!name.value.trim() && (!configure.value
 watch([channel, configure], () => {
   settings.value = {};
   if (!configure.value) return;
+  if (channel.value === 'Alipay') settings.value.Mode = 'Page';
+  if (channel.value === 'WeChatPay') settings.value.Mode = 'Native';
   if (channel.value === 'Stripe') settings.value.LiveMode = 'false';
   if (channel.value === 'PayPal') settings.value.Environment = 'Sandbox';
 }, { immediate: true });
+
+const paymentModes = computed(() => channel.value === 'Alipay' ? [
+  { label: t('payment.alipayPage'), value: 'Page' },
+  { label: t('payment.alipayScan'), value: 'Precreate' },
+] : [
+  { label: t('payment.wechatNative'), value: 'Native' },
+  { label: t('payment.wechatH5'), value: 'H5' },
+]);
 
 const modes = computed(() => [
   { label: t('payment.test'), value: 'false' },
@@ -91,7 +101,8 @@ async function save() {
       </NFormItem>
       <template v-if="configure">
         <NFormItem v-for="key in fields[channel]" :key="key" :label="t(`payment.fields.${key}`)" required>
-          <NSelect v-if="key === 'LiveMode'" v-model:value="settings[key]" :options="modes" />
+          <NSelect v-if="key === 'Mode'" v-model:value="settings[key]" :options="paymentModes" />
+          <NSelect v-else-if="key === 'LiveMode'" v-model:value="settings[key]" :options="modes" />
           <NSelect v-else-if="key === 'Environment'" v-model:value="settings[key]" :options="environments" />
           <NInput
             v-else v-model:value="settings[key]" :type="inputType(key)" :rows="4"

@@ -76,7 +76,12 @@ export default {
     test: '测试',
     live: '生产',
     sandbox: '沙箱',
+    alipayPage: '电脑网站支付',
+    alipayScan: '当面付扫码支付',
+    wechatNative: 'Native 扫码支付',
+    wechatH5: 'H5 支付（手机外部浏览器）',
     fields: {
+      Mode: '支付方式（仅人民币）',
       AccountId: '账户 ID',
       WebhookSecret: 'Webhook 签名密钥',
       LiveMode: '运行模式',

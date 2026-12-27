@@ -40,6 +40,7 @@ interface ProviderOption {
   name: string;
   displayName: string;
   configured: boolean;
+  channel: string;
   applicationId: number | null;
 }
 
@@ -71,14 +72,16 @@ const appOptions = computed(() => props.apps.map(app => ({
 })));
 
 const availableProviders = computed(() => props.providers
-  .filter(provider => provider.applicationId === form.applicationId && provider.configured));
+  .filter(provider => provider.applicationId === form.applicationId && provider.configured)
+  .filter(({ channel }) => form.currency === 'CNY' || !['Alipay', 'WeChatPay'].includes(channel))
+  .filter(({ channel }) => channel !== 'WeChatPay' || (form.amountMinor ?? 0) <= 2_147_483_647));
 const providerOptions = computed(() => availableProviders.value.map(provider => ({
   label: provider.displayName || provider.name,
   value: provider.id,
 })));
 
-// 切换应用后移除不再属于该应用或未配置的提供商。
-watch([() => form.applicationId, () => props.providers], () => {
+// 切换应用、币种或金额时移除不再适用的提供商。
+watch(availableProviders, () => {
   const allowed = new Set(availableProviders.value.map(provider => provider.id));
   form.providerIds = form.providerIds.filter(id => allowed.has(id));
 }, { immediate: true });

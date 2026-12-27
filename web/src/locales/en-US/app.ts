@@ -76,7 +76,12 @@ export default {
     test: 'Test',
     live: 'Live',
     sandbox: 'Sandbox',
+    alipayPage: 'Desktop website',
+    alipayScan: 'In-person QR code',
+    wechatNative: 'Native QR code',
+    wechatH5: 'H5 (external mobile browser)',
     fields: {
+      Mode: 'Payment method (CNY only)',
       AccountId: 'Account ID',
       WebhookSecret: 'Webhook signing secret',
       LiveMode: 'Mode',
