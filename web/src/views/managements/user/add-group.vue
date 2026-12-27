@@ -36,6 +36,7 @@ import AppPage from '@/components/AppPage.vue';
 import { useZodForm } from '@/composables/use-zod-form';
 import { t } from '@/locales';
 import { useUserStore } from '@/stores/user';
+import { PASSWORD_HASH_METHODS } from '@/types/models';
 import { businessRoles, isBusinessRole } from '@/utils/group';
 import {
   DEFAULT_PASSWORD_MIN_LENGTH,
@@ -93,6 +94,7 @@ const schema = () =>
         (value) => !orgAdmin.value || (value !== null && value > 0),
         t('groups.validation.parentRequired'),
       ),
+    passwordHashMethod: z.enum(PASSWORD_HASH_METHODS),
     passwordMinLength: z.number().nullable(),
     passwordRequiredCharacters: z.array(z.enum(PASSWORD_CHARACTER_CLASSES)),
     requireInitialPasswordChange: z.boolean(),
@@ -116,6 +118,7 @@ function createEmptyValues(): GroupFormValues {
     displayName: '',
     name: '',
     parentId,
+    passwordHashMethod: 'bcrypt',
     passwordMinLength: DEFAULT_PASSWORD_MIN_LENGTH,
     passwordRequiredCharacters: requiredPasswordCharacters(),
     requireInitialPasswordChange: true,
@@ -131,6 +134,7 @@ function toFormValues(group: Group): GroupFormValues {
     displayName: group.displayName ?? '',
     name: group.name,
     parentId: group.parentId ?? 0,
+    passwordHashMethod: group.passwordHashMethod ?? 'bcrypt',
     passwordMinLength: group.passwordMinLength ?? DEFAULT_PASSWORD_MIN_LENGTH,
     passwordRequiredCharacters: requiredPasswordCharacters(group.passwordRequiredCharacters),
     requireInitialPasswordChange: group.requireInitialPasswordChange ?? true,
@@ -138,6 +142,12 @@ function toFormValues(group: Group): GroupFormValues {
 }
 
 const form = useZodForm(schema, createEmptyValues());
+const hashOptions = computed(() => [
+  { label: t('groups.form.bcryptDefault'), value: 'bcrypt' },
+  { label: 'PBKDF2-HMAC-SHA256', value: 'pbkdf2-sha256' },
+  { label: 'PBKDF2-HMAC-SHA512', value: 'pbkdf2-sha512' },
+  { label: t('groups.form.sha1Legacy'), value: 'pbkdf2-sha1' },
+]);
 const passwordRules = computed(() => ['length', ...form.model.passwordRequiredCharacters]);
 
 function updatePasswordRules(values: Array<number | string>) {
@@ -201,6 +211,7 @@ async function handleSubmit(): Promise<void> {
       name: values.name.trim(),
       parentId: values.parentId ?? 0,
       ...(!values.parentId ? {
+        passwordHashMethod: values.passwordHashMethod,
         passwordMinLength: values.passwordMinLength ?? DEFAULT_PASSWORD_MIN_LENGTH,
         passwordRequiredCharacters: values.passwordRequiredCharacters,
         requireInitialPasswordChange: values.requireInitialPasswordChange,
@@ -316,6 +327,16 @@ watch(groupId, () => {
                   {{ passwordCharacterRequirement(rule) }}
                 </NCheckbox>
               </NCheckboxGroup>
+            </NFormItem>
+            <NFormItem
+              :label="t('groups.form.passwordHashMethod')"
+              :feedback="t('groups.form.passwordHashHint')"
+            >
+              <NSelect
+                v-model:value="form.model.passwordHashMethod"
+                :aria-label="t('groups.form.passwordHashMethod')"
+                :options="hashOptions"
+              />
             </NFormItem>
           </template>
           <NFormItem v-else :label="t('groups.form.passwordPolicy')">

@@ -68,13 +68,13 @@ public sealed class AccountSecurityTests
     {
         const string password = "Strong-Pass-42";
         var request = new CreateUserRequest { Id = "alice", Name = "Alice", Password = password };
-        Assert.Throws<ValidationException>(() => AccountSecurity.Create(request, 20));
-        var user = AccountSecurity.Create(request, 12);
+        Assert.Throws<ValidationException>(() => AccountSecurity.Create(request, PasswordPolicy.DefaultSettings(20)));
+        var user = AccountSecurity.Create(request, PasswordPolicy.DefaultSettings(12));
         Assert.True(user.PasswordIsInitial);
 
         var target = Account();
         var reset = new UpdateUserRequest { Id = target.Id, Name = target.Name, NewPassword = password };
-        Assert.Throws<ValidationException>(() => AccountSecurity.ApplyUpdate(target, reset, Caller("operator", "admin"), 20));
+        Assert.Throws<ValidationException>(() => AccountSecurity.ApplyUpdate(target, reset, Caller("operator", "admin"), PasswordPolicy.DefaultSettings(20)));
         Assert.Equal("unchanged-test-hash", target.Password);
         Assert.Equal("old-generation", target.SecurityStamp);
         Assert.False(target.PasswordIsInitial);
@@ -253,6 +253,8 @@ public sealed class AccountSecurityTests
             using var document = JsonDocument.Parse(json);
             var propertyNames = document.RootElement.EnumerateObject().Select(property => property.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             Assert.DoesNotContain("Password", propertyNames);
+            Assert.DoesNotContain("PasswordHashMethod", propertyNames);
+            Assert.DoesNotContain("PasswordSalt", propertyNames);
             Assert.DoesNotContain("PasswordIsInitial", propertyNames);
             Assert.DoesNotContain("TotpSecret", propertyNames);
             Assert.DoesNotContain("RecoveryCode", propertyNames);
@@ -266,14 +268,79 @@ public sealed class AccountSecurityTests
         Assert.True(profile.EnableEmailMfa && profile.EnablePhoneMfa && profile.EnableTotpMfa);
     }
 
+    [Theory]
+    [InlineData("pbkdf2-sha256")]
+    [InlineData("pbkdf2-sha512")]
+    [InlineData("pbkdf2-sha1")]
+    public void Each_password_gets_a_fresh_salt_and_verifies_with_its_stored_method(string method)
+    {
+        const string password = "Test-密码-42";
+        var policy = PasswordPolicy.DefaultSettings() with { HashMethod = method };
+        var row = AccountImportRow.Parse(new Dictionary<string, string?>
+        {
+            ["Id"] = "alice", ["Name"] = "Alice", ["Password"] = password,
+        });
+        var user = row.Create(42, policy);
+        var other = row.Create(42, policy);
+        Assert.Equal(method, user.PasswordHashMethod);
+        Assert.Equal(16, Convert.FromBase64String(user.PasswordSalt!).Length);
+        Assert.NotEqual(other.PasswordSalt, user.PasswordSalt);
+        Assert.NotEqual(other.Password, user.Password);
+        Assert.True(user.VerifyPassword(password));
+        Assert.False(user.VerifyPassword("Wrong-password-42"));
+        user.PasswordSalt = other.PasswordSalt;
+        Assert.False(user.VerifyPassword(password));
+    }
+
     [Fact]
-    public void Import_new_user_always_hashes_plaintext_with_bcrypt()
+    public void Moving_preserves_the_verifier_until_a_reset_applies_the_destination_policy()
+    {
+        const string original = "First-password-42";
+        var admin = Caller("operator", "admin");
+        var user = AccountSecurity.Create(new() { Id = "alice", Name = "Alice", Password = original, GroupId = 42 },
+            PasswordPolicy.DefaultSettings() with { HashMethod = "pbkdf2-sha256" });
+        var salt = user.PasswordSalt;
+        Assert.True(AccountSecurity.ApplyUpdate(user, new() { Id = user.Id, Name = user.Name, GroupId = 43 }, admin));
+        Assert.Equal(salt, user.PasswordSalt);
+        Assert.True(user.VerifyPassword(original));
+        Assert.Throws<ValidationException>(() => AccountSecurity.HashPassword(original, currentUser: user));
+
+        var reset = AccountImportRow.Parse(new Dictionary<string, string?>
+        {
+            ["Id"] = user.Id, ["Password"] = "Second-password-42",
+        });
+        Assert.True(reset.ApplyTo(user, null, admin));
+        Assert.Equal("bcrypt", user.PasswordHashMethod);
+        Assert.Null(user.PasswordSalt);
+        Assert.True(user.VerifyPassword("Second-password-42"));
+    }
+
+    [Fact]
+    public void Invalid_methods_or_malformed_salts_never_fall_back_to_bcrypt()
+    {
+        const string password = "First-password-42";
+        var user = new User { Password = BCrypt.Net.BCrypt.HashPassword(password, 4), PasswordHashMethod = "unknown" };
+        Assert.False(user.VerifyPassword(password));
+        Assert.Throws<ValidationException>(() => AccountSecurity.HashPassword(password,
+            PasswordPolicy.DefaultSettings() with { HashMethod = "unknown" }));
+        user.PasswordHashMethod = "pbkdf2-sha256";
+        Assert.False(user.VerifyPassword(password));
+        user.PasswordSalt = "invalid";
+        Assert.False(user.VerifyPassword(password));
+        user.PasswordSalt = Convert.ToBase64String(new byte[16]);
+        Assert.False(user.VerifyPassword(password));
+    }
+
+    [Fact]
+    public void Import_new_user_defaults_to_bcrypt()
     {
         var row = AccountImportRow.Parse(new Dictionary<string, string?>
         {
             ["Id"] = "new-account", ["Name"] = "New account", ["Password"] = "Test-only-password-42",
         });
         var user = row.Create(null);
+        Assert.Equal("bcrypt", user.PasswordHashMethod);
+        Assert.Null(user.PasswordSalt);
         Assert.NotEqual("Test-only-password-42", user.Password);
         Assert.True(BCrypt.Net.BCrypt.Verify("Test-only-password-42", user.Password));
         Assert.True(user.PasswordIsInitial);
@@ -328,8 +395,8 @@ public sealed class AccountSecurityTests
             ["Id"] = "alice", ["Name"] = "Imported rename", ["Password"] = "Strong-Pass-42",
         });
         var user = Account();
-        Assert.Throws<ValidationException>(() => row.Create(42, minimumLength: 20));
-        Assert.Throws<ValidationException>(() => row.ApplyTo(user, 42, Caller("operator", "admin"), minimumLength: 20));
+        Assert.Throws<ValidationException>(() => row.Create(42, policy: PasswordPolicy.DefaultSettings(20)));
+        Assert.Throws<ValidationException>(() => row.ApplyTo(user, 42, Caller("operator", "admin"), policy: PasswordPolicy.DefaultSettings(20)));
         Assert.Equal("Alice", user.Name);
         Assert.Equal("unchanged-test-hash", user.Password);
         Assert.Equal("old-generation", user.SecurityStamp);
@@ -368,6 +435,8 @@ public sealed class AccountSecurityTests
     [Theory]
     [InlineData("SecurityStamp")]
     [InlineData("PasswordHash")]
+    [InlineData("PasswordHashMethod")]
+    [InlineData("PasswordSalt")]
     [InlineData("PasswordIsInitial")]
     [InlineData("TotpSecret")]
     [InlineData("RecoveryCode")]
@@ -404,7 +473,9 @@ public sealed class AccountSecurityTests
     public void Hash_looking_password_input_is_still_plaintext_not_an_importable_hash()
     {
         var existingHash = BCrypt.Net.BCrypt.HashPassword("original-test-password");
-        var importedHash = AccountSecurity.HashPassword(existingHash);
+        var user = Account();
+        AccountSecurity.HashPassword(existingHash).ApplyTo(user);
+        var importedHash = user.Password;
         Assert.NotEqual(existingHash, importedHash);
         Assert.True(BCrypt.Net.BCrypt.Verify(existingHash, importedHash));
         Assert.False(BCrypt.Net.BCrypt.Verify("original-test-password", importedHash));

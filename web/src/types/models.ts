@@ -35,7 +35,10 @@ export interface PasswordPolicySettings {
   passwordRequiredCharacters?: string[];
 }
 
+export const PASSWORD_HASH_METHODS = ['bcrypt', 'pbkdf2-sha256', 'pbkdf2-sha512', 'pbkdf2-sha1'] as const;
+
 export interface Group extends BaseModel, PasswordPolicySettings {
+  passwordHashMethod?: (typeof PASSWORD_HASH_METHODS)[number];
   name: string;
   allowBulkSshKeys?: boolean;
   displayName?: string;

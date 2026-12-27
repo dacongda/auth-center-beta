@@ -33,7 +33,7 @@ HuiPass 集中管理用户身份、单点登录（SSO）和客户端应用接入
   - **SAML 2.0**：支持 SP 发起的 SSO（HTTP-Redirect / HTTP-POST 绑定）、IdP 元数据导出、响应签名、可选断言加密与自定义属性映射。
   - **CAS**：支持 CAS 1.0 / 2.0 / 3.0 票据校验、代理票据（Proxy）与 SAML 校验。
 - **身份验证与安全**
-  - 支持密码（BCrypt）、邮箱/短信验证码，以及 FIDO2 / WebAuthn 通行密钥（Passkey）登录。
+  - 支持密码（默认 bcrypt，顶级群组可选 [PBKDF2](docs/system-guide.md#31-群组角色与应用授权)）、邮箱/短信验证码，以及 FIDO2 / WebAuthn 通行密钥（Passkey）登录。
   - 账户中心支持导入和删除多把 SSH 公钥；应用可按普通群组或虚拟群组读取成员公钥，两类群组分别控制批量读取。详见 [SSH 公钥接口](./docs/ssh-public-keys.md)。
   - 可按应用配置登录方式。用户可启用 TOTP、邮箱或短信多因素认证（MFA），并使用一次性恢复代码。
   - 内置登录与验证接口限流、密码/MFA/权限变更后的会话失效机制（SecurityStamp），以及会话查看与令牌撤销。

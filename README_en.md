@@ -33,7 +33,7 @@ A single ASP.NET Core 10 service hosts the Vue 3 login pages, admin console, and
   - **SAML 2.0**: SP-initiated SSO (HTTP-Redirect and HTTP-POST bindings), IdP metadata XML, signed responses, optional assertion encryption, and custom attribute mapping.
   - **CAS**: CAS 1.0 / 2.0 / 3.0 ticket validation, proxy tickets, and SAML validation.
 - **Authentication & Account Security**
-  - Password login (BCrypt), email/SMS verification code login, and passwordless FIDO2 / WebAuthn passkeys.
+  - Password login (bcrypt by default, with PBKDF2 options per top-level group), email/SMS verification code login, and passwordless FIDO2 / WebAuthn passkeys.
   - Users can import multiple SSH public keys. Authorized applications can read keys for a specified user, or list a group's keys when its administrator enables bulk sharing. See the [SSH public key API](./docs/ssh-public-keys.md).
   - Login methods are configured per application. Users can enable multi-factor authentication (MFA) via TOTP, email, or SMS and use one-time recovery codes.
   - Built-in rate limiting on login and verification endpoints, session invalidation via security stamp on password/MFA/permission changes, session listing, and token revocation.

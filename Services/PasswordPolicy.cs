@@ -12,10 +12,13 @@ public static class PasswordPolicy
     public const int DefaultMinLength = 8;
     public const string BootstrapPassword = "rootroot";
 
-    public sealed record Settings(int MinimumLength, string[] RequiredCharacters);
+    public sealed record Settings(int MinimumLength, string[] RequiredCharacters, string HashMethod = PasswordHash.DefaultMethod)
+    {
+        public static Settings FromRoot(Group root) => new(root.PasswordMinLength, root.PasswordRequiredCharacters, root.PasswordHashMethod);
+    }
 
     public static string[] DefaultRequiredCharacters() => ["uppercase", "lowercase", "digit", "special"];
-    public static Settings DefaultSettings() => new(DefaultMinLength, DefaultRequiredCharacters());
+    public static Settings DefaultSettings(int minimumLength = DefaultMinLength) => new(minimumLength, DefaultRequiredCharacters());
 
     public static async Task<Settings> SettingsAsync(AuthCenterDbContext db, int? groupId)
     {
@@ -23,13 +26,13 @@ public static class PasswordPolicy
         return await (from physicalGroup in db.PhysicalGroups
                       join root in db.PhysicalGroups on (physicalGroup.ParentId == 0 ? (int?)physicalGroup.Id : physicalGroup.TopId) equals (int?)root.Id
                       where physicalGroup.Id == groupId && root.ParentId == 0
-                      select new Settings(root.PasswordMinLength, root.PasswordRequiredCharacters)).FirstOrDefaultAsync() ?? DefaultSettings();
+                      select new Settings(root.PasswordMinLength, root.PasswordRequiredCharacters, root.PasswordHashMethod)).FirstOrDefaultAsync() ?? DefaultSettings();
     }
 
     public static async Task<int> MinimumLengthAsync(AuthCenterDbContext db, int? groupId) =>
         (await SettingsAsync(db, groupId)).MinimumLength;
 
-    public static bool IsBootstrapPassword(User user) => user.Id == "admin" && MatchesCurrent(user, BootstrapPassword);
+    public static bool IsBootstrapPassword(User user) => user.Id == "admin" && user.VerifyPassword(BootstrapPassword);
 
     public static bool RequiresChange(User user, Group root) => user.PasswordIsInitial
         && (root.RequireInitialPasswordChange || IsBootstrapPassword(user));
@@ -77,14 +80,7 @@ public static class PasswordPolicy
         }).OfType<string>().ToArray();
         if (missing.Length != 0)
             throw new ValidationException($"密码还须包含：{string.Join("、", missing)}");
-        if (currentUser is not null && MatchesCurrent(currentUser, password))
+        if (currentUser is not null && currentUser.VerifyPassword(password))
             throw new ValidationException("新密码不能与当前密码相同");
-    }
-
-    private static bool MatchesCurrent(User user, string password)
-    {
-        if (string.IsNullOrEmpty(user.Password)) return false;
-        try { return user.VerifyPassword(password); }
-        catch (BCrypt.Net.SaltParseException) { return false; }
     }
 }

@@ -62,6 +62,7 @@ public static class GroupHierarchy
         if (IsBuiltIn(target) && (name != target.Name || input.ParentId != 0)) return "内置群组不能改名或移动";
         if (!IsBuiltIn(target) && name == ManagementScope.BuiltInName) return "不能使用内置群组名";
         if (groups.Any(g => g.Id != target.Id && g.Name == name)) return "群组名已存在";
+        if (input.ParentId == 0 && !PasswordHash.IsSupported(input.PasswordHashMethod)) return "无效的密码哈希方式";
         var passwordCategories = PasswordPolicy.DefaultRequiredCharacters();
         if (input.ParentId == 0 && (input.PasswordRequiredCharacters is null
             || input.PasswordRequiredCharacters.Except(passwordCategories).Any())) return "无效的密码字符要求";
@@ -89,6 +90,8 @@ public static class GroupHierarchy
         if (input.ParentId == 0)
         {
             target.RequireInitialPasswordChange = input.RequireInitialPasswordChange;
+            // Older clients omit this field when editing unrelated group settings.
+            if (input.PasswordHashMethodProvided) target.PasswordHashMethod = input.PasswordHashMethod;
             target.PasswordMinLength = input.PasswordMinLength;
             target.PasswordRequiredCharacters = passwordCategories.Intersect(input.PasswordRequiredCharacters).ToArray();
         }

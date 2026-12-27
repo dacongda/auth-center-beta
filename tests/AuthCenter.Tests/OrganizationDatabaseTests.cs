@@ -151,12 +151,19 @@ public sealed class OrganizationDatabaseTests
                 totp_secret, enable_email_mfa, enable_phone_mfa, enable_totp_mfa, recovery_code)
             VALUES ('member', 'member', 41, ARRAY['personal','common'], false, false, false, '', '', false, false, false, '')
             """);
+        var legacyHash = BCrypt.Net.BCrypt.HashPassword("Legacy-password-42", 4);
+        await db.Database.ExecuteSqlAsync($"UPDATE \"user\" SET password = {legacyHash} WHERE id = 'member'");
         db.UserSessions.Add(new UserSession { SessionId = "old", UserId = "member" });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         db.Database.Migrate();
         var member = await db.User.AsNoTracking().Include(u => u.Group).SingleAsync(u => u.Id == "member");
-        Assert.Equal(11, member.Group!.TopId);
+        Assert.Equal("bcrypt", member.PasswordHashMethod);
+        Assert.Null(member.PasswordSalt);
+        Assert.Equal(legacyHash, member.Password);
+        Assert.True(member.VerifyPassword("Legacy-password-42"));
+        Assert.Equal("bcrypt", member.Group!.PasswordHashMethod);
+        Assert.Equal(11, member.Group.TopId);
         Assert.Equal("A/dept/team/leaf", member.Group.ParentChain);
         Assert.All(await db.Group.Where(g => g.Id >= 51).ToListAsync(), g => Assert.Null(g.TopId));
         Assert.Equal(new[] { "personal", "common", "A", "dept", "team", "leaf", "user" },
@@ -175,6 +182,24 @@ public sealed class OrganizationDatabaseTests
         var changedRoles = await AccountSecurity.EffectiveRolesAsync(db, member);
         Assert.Contains("B", changedRoles);
         Assert.DoesNotContain("A", changedRoles);
+    });
+
+    [PostgresFact]
+    public Task Rollback_preserves_credentials_that_still_depend_on_the_salt_column() => InSchema(async db =>
+    {
+        db.Database.Migrate();
+        var user = AccountSecurity.Create(new() { Id = "member", Name = "Member", Password = "Fixture-pass-42" },
+            PasswordPolicy.DefaultSettings() with { HashMethod = "pbkdf2-sha256" });
+        db.User.Add(user);
+        await db.SaveChangesAsync();
+
+        await using var command = db.Database.GetDbConnection().CreateCommand();
+        command.CommandText = db.GetService<IMigrator>().GenerateScript("20261227000000_PasswordHashMethods",
+            "20261226000000_DefaultLoginUserChoice", MigrationsSqlGenerationOptions.NoTransactions);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync());
+        Assert.Contains("Reset non-bcrypt passwords", error.MessageText);
+        var stored = await db.User.AsNoTracking().SingleAsync(u => u.Id == user.Id);
+        Assert.True(stored.VerifyPassword("Fixture-pass-42"));
     });
 
     [PostgresFact]

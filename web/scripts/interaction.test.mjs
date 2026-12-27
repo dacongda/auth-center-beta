@@ -2471,7 +2471,7 @@ test('Only top-level group forms send password policy settings', async t => {
     id: Number(url.searchParams.get('id')), name: 'Team', displayName: 'Team',
     parentId: url.searchParams.get('id') === '2' ? 1 : 0,
     requireInitialPasswordChange: false, passwordMinLength: 18,
-    passwordRequiredCharacters: [],
+    passwordRequiredCharacters: [], passwordHashMethod: 'pbkdf2-sha512',
   });
   api['application/getapplicationsbygroupid'] = [];
   await login('/management/add-group');
@@ -2486,6 +2486,9 @@ test('Only top-level group forms send password policy settings', async t => {
   assert.equal(await page.getByRole('checkbox', { name: /^至少一个/, checked: true }).count(), 4);
   await page.getByPlaceholder('请输入群组名').fill('team');
   await page.getByPlaceholder('请输入群组显示名').fill('Team');
+  await page.getByText('bcrypt（默认）', { exact: true }).click();
+  await page.getByText('PBKDF2-HMAC-SHA1（仅用于兼容旧系统）', { exact: true }).waitFor();
+  await page.getByText('PBKDF2-HMAC-SHA256', { exact: true }).click();
   await toggle.click();
   await page.getByRole('checkbox', { name: /大写英文字母/ }).click();
   await page.getByRole('checkbox', { name: /特殊符号/ }).click();
@@ -2493,6 +2496,7 @@ test('Only top-level group forms send password policy settings', async t => {
   const top = await capture('group', () => button('提交').click());
   assert.equal(top.requireInitialPasswordChange, false);
   assert.equal(top.passwordMinLength, 20);
+  assert.equal(top.passwordHashMethod, 'pbkdf2-sha256');
   assert.deepEqual(top.passwordRequiredCharacters, ['lowercase', 'digit']);
   await page.waitForURL('**/management/group');
   await go('/management/edit-group/1');
@@ -2501,14 +2505,17 @@ test('Only top-level group forms send password policy settings', async t => {
   assert.equal(await page.getByRole('checkbox', { name: /^至少一个/, checked: false }).count(), 4);
   const edited = await capture('group', () => button('提交').click());
   assert.deepEqual(edited.passwordRequiredCharacters, []);
+  assert.equal(edited.passwordHashMethod, 'pbkdf2-sha512');
   await page.waitForURL('**/management/group');
   await go('/management/edit-group/2');
   await page.getByText('子群组继承顶级群组的密码策略。', { exact: true }).waitFor();
   assert.equal(await toggle.count(), 0);
   assert.equal(await length.count(), 0);
   assert.equal(await characterRules.count(), 0);
+  assert.equal(await page.getByText('密码哈希方式', { exact: true }).count(), 0);
   const child = await capture('group', () => button('提交').click());
   assert.equal(child.id, 2);
   assert.equal(child.parentId, 1);
+  assert.ok(!('passwordHashMethod' in child));
   assert.ok(!('requireInitialPasswordChange' in child || 'passwordMinLength' in child || 'passwordRequiredCharacters' in child));
 });

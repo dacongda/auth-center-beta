@@ -629,8 +629,8 @@ namespace AuthCenter.Controllers
             var group = await _authCenterDbContext.PhysicalGroups.AsNoTracking().FirstOrDefaultAsync(g => g.Id == ticket.GroupId && g.ParentId == 0);
             if (group is null || !PasswordPolicy.RequiresChange(user, group)) return JSONResult.ResponseError(expired);
 
-            string passwordHash;
-            try { passwordHash = AccountSecurity.HashPassword(request.NewPassword, group.PasswordMinLength, user, group.PasswordRequiredCharacters); }
+            PasswordHash passwordHash;
+            try { passwordHash = AccountSecurity.HashPassword(request.NewPassword, PasswordPolicy.Settings.FromRoot(group), user); }
             catch (ValidationException exception) { return JSONResult.ResponseError(exception.Message); }
             if (!await AtomicCache.RemoveStringIfEqualsAsync(redis, key, cached!)) return JSONResult.ResponseError(expired);
 
@@ -709,7 +709,7 @@ namespace AuthCenter.Controllers
             }
 
             // Group roles are inherited dynamically. Copying them here would survive later moves and revocations.
-            user.Password = BCrypt.Net.BCrypt.HashPassword(registerUser.Password);
+            PasswordHash.Create(registerUser.Password, group.PasswordHashMethod).ApplyTo(user);
             _authCenterDbContext.User.Add(user);
             await _authCenterDbContext.SaveChangesAsync();
 
@@ -1043,8 +1043,8 @@ namespace AuthCenter.Controllers
                 || token.Claims.FirstOrDefault(c => c.Type == "security_stamp")?.Value != user!.SecurityStamp)
                 return JSONResult.ResponseError("链接已失效");
             var policy = await PasswordPolicy.SettingsAsync(_authCenterDbContext, user!.GroupId);
-            string passwordHash;
-            try { passwordHash = AccountSecurity.HashPassword(request.Password, policy.MinimumLength, user, policy.RequiredCharacters); }
+            PasswordHash passwordHash;
+            try { passwordHash = AccountSecurity.HashPassword(request.Password, policy, user); }
             catch (ValidationException exception) { return JSONResult.ResponseError(exception.Message); }
             if (!await AtomicCache.RemoveStringIfEqualsAsync(redis, key, cached!)) return JSONResult.ResponseError("链接已使用");
 
@@ -1053,12 +1053,12 @@ namespace AuthCenter.Controllers
                 : JSONResult.ResponseError("重置失败，请重新申请链接");
         }
 
-        private async Task<bool> SavePersonalPasswordAsync(User user, string passwordHash)
+        private async Task<bool> SavePersonalPasswordAsync(User user, PasswordHash passwordHash)
         {
             var nextStamp = Guid.NewGuid().ToString("N");
             await using var transaction = await _authCenterDbContext.Database.BeginTransactionAsync();
             var affected = await _authCenterDbContext.User.Where(u => u.Id == user.Id && !u.IsForbidden && u.SecurityStamp == user.SecurityStamp)
-                .ExecuteUpdateAsync(s => s.SetProperty(u => u.Password, passwordHash).SetProperty(u => u.PasswordIsInitial, false)
+                .ExecuteUpdateAsync(s => passwordHash.ApplyTo(s).SetProperty(u => u.PasswordIsInitial, false)
                     .SetProperty(u => u.SecurityStamp, nextStamp).SetProperty(u => u.UpdatedAt, DateTime.UtcNow));
             if (affected != 1) return false;
             await _authCenterDbContext.UserSessions.Where(s => s.UserId == user.Id).ExecuteDeleteAsync();
