@@ -2069,6 +2069,78 @@ test('Dismissing identity verification does not open an account editor', async t
   assert.equal(await page.locator('.safe-row__editor').count(), 0);
 });
 
+test('Provider template generates controls, validates input and submits only configuration', async t => {
+  const { page, login, go, button, capture, calls } = await fixture(t);
+  await login('/auth-safe/provider');
+  await go('/auth-safe/add-provider');
+  await page.locator('.n-form input:visible').first().fill('fixture');
+  const example = JSON.parse(await readFile(resolve(dist, 'provider-template.json'), 'utf8'));
+  example.fields.push({ name: 'domain', label: 'Tenant', placeholder: 'Tenant domain', required: true });
+  example.fields.push({ name: 'regionId', label: 'Region', default: 'west' });
+  const upload = template => page.locator('input[type=file]').setInputFiles({
+    name: 'custom.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(template)),
+  });
+  await upload({ ...example, fixed: { id: 29 } });
+  await page.getByText(/无法导入/).waitFor();
+  delete example.fixed.tokenType;
+  example.fields.push({ name: 'tokenType', options: ['Bearer', 'token'] });
+  await upload(example);
+  const dialog = page.getByRole('dialog');
+  await dialog.getByPlaceholder('OAuth App ID').fill('discard');
+  assert.equal(await dialog.locator('textarea').count(), 0);
+  await button('取消').click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByText('SMTP', { exact: true }).first().waitFor();
+  await upload(example);
+  assert.equal(await dialog.getByPlaceholder('OAuth App ID').inputValue(), '');
+  await dialog.getByPlaceholder('OAuth App ID').fill('demo');
+  await dialog.locator('input[type=password]').fill('secret');
+  await button('确认填入').click();
+  await page.getByText(/Tenant: 此项为必填项/).waitFor();
+  await dialog.getByPlaceholder('Tenant domain').fill('acme.example');
+  await dialog.locator('.n-select').click();
+  await page.locator('.n-base-select-option:visible').getByText('token', { exact: true }).click();
+  await button('确认填入').click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.ok(!calls.some(c => c.key === 'provider'));
+  await page.getByText('客户端 ID', { exact: true }).waitFor();
+  assert.equal(await page.locator('input[type=password]').inputValue(), 'secret');
+  const body = await capture('provider', () => button('提交').click());
+  assert.equal(body.name, 'fixture');
+  assert.equal(body.subType, 'OAuth2');
+  assert.equal(body.domain, 'acme.example');
+  assert.equal(body.regionId, 'west');
+  assert.equal(body.clientId, 'demo');
+  assert.equal(body.clientSecret, 'secret');
+  assert.equal(body.tokenType, 'token');
+  assert.equal(body.scopes, 'profile email');
+  assert.deepEqual(body.userInfoMap, example.fixed.userInfoMap);
+  assert.equal(body.tokenEndpoint, 'https://example.org/oauth/token');
+  assert.ok(!('fields' in body || 'port' in body || 'id' in body));
+});
+
+test('Provider templates preserve saved values and secret on edit and reset', async t => {
+  const { api, page, login, button, capture } = await fixture(t);
+  api.provider = { id: 4, name: 'demo', type: 'Auth', subType: 'OAuth2', hasClientSecret: true,
+    clientId: 'saved', authEndpoint: 'https://saved.example/authorize', tokenEndpoint: 'https://example.org/oauth/token' };
+  await login('/auth-safe/edit-provider/4');
+  const upload = () => page.locator('input[type=file]').setInputFiles(resolve(dist, 'provider-template.json'));
+  await upload();
+  await page.getByPlaceholder('OAuth App ID').fill('temp');
+  await button('确认填入').click();
+  await button('重置').click();
+  assert.equal(await page.getByPlaceholder('OAuth App ID').count(), 0);
+  await upload();
+  assert.equal(await page.getByPlaceholder('OAuth App ID').inputValue(), 'saved');
+  await button('确认填入').click();
+  const body = await capture('provider', () => button('提交').click());
+  assert.equal(body.id, 4);
+  assert.equal(body.clientId, 'saved');
+  assert.equal(body.authEndpoint, 'https://example.org/oauth/authorize');
+  assert.equal(body.tokenEndpoint, 'https://example.org/oauth/token');
+  assert.ok(!('clientSecret' in body));
+});
+
 test('SMTP defaults are not submitted as captcha, storage or OIDC settings', async t => {
   const { login, page, go, button, capture } = await fixture(t);
   await login('/auth-safe/provider');

@@ -1,0 +1,16 @@
+{
+  "type": "Auth",
+  "subType": "OAuth2",
+  "fields": [
+    { "name": "clientId", "label": "App ID", "placeholder": "OAuth App ID", "required": true },
+    { "name": "clientSecret", "label": "App Secret", "required": true }
+  ],
+  "fixed": {
+    "authEndpoint": "https://example.org/oauth/authorize",
+    "tokenEndpoint": "https://example.org/oauth/token",
+    "userInfoEndpoint": "https://example.org/api/user",
+    "tokenType": "Bearer",
+    "scopes": "profile email",
+    "userInfoMap": { "id": "id", "name": "name", "email": "email" }
+  }
+}

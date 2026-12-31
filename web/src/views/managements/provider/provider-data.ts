@@ -31,13 +31,23 @@ export function getProviderTypeOptions(t: Translate): SelectOption[] {
   }));
 }
 
-/** 动态表单字段描述：labelKey / placeholderKey 是词典 key，渲染时再翻译 */
+// 模板只能绑定后端可保存的配置，不允许覆盖记录标识、密钥状态等管理字段。
+export const configNames = [
+  'clientId', 'clientSecret', 'configureUrl', 'authEndpoint', 'tokenEndpoint',
+  'userInfoEndpoint', 'jwksEndpoint', 'scopes', 'tokenType', 'userInfoMap',
+  'subject', 'body', 'linkBody', 'enableSSL', 'port', 'regionId', 'sceneId', 'domain', 'certId',
+] as const satisfies readonly (keyof Provider)[];
+
 export interface ProviderField {
-  name: keyof Provider;
-  labelKey: string;
+  name: typeof configNames[number] | 'name' | 'displayName' | 'faviconUrl';
+  labelKey?: string;
+  label?: string;
+  placeholder?: string;
+  required?: boolean;
+  options?: string[];
   default?: boolean | number | string;
   placeholderKey?: string;
-  type?: 'text' | 'textarea';
+  type?: 'text' | 'textarea' | 'select' | 'number' | 'switch' | 'password';
 }
 
 /**
@@ -274,17 +284,21 @@ export const DefaultEmailTemplate = {
   linkBody: defaultLinkBody,
 };
 
+/** 再次打开时，模板补充的已保存配置也应可见、可编辑。 */
+export function providerFields(source: Provider): ProviderField[] {
+  const preset = providerFieldArray[source.type]?.[source.subType] ?? [];
+  const extra = configNames.filter(name => source[name] != null && source[name] !== '' &&
+    !preset.some(field => field.name === name));
+  return [...preset, ...extra.map(name => ({ name }))];
+}
+
 /** 详情、重置、提交共用：只取当前子类型的配置，避免带上其他服务的同名字段。 */
 export function providerFormValues(source: Provider): Provider {
   const { type, subType, id, name, displayName, faviconUrl, createdAt, updatedAt } = source;
-  const fields = providerFieldArray[type]?.[subType];
-  if (!fields) return { ...source };
+  const fields = providerFields(source);
 
   const values: Provider = {
     type, subType, id, name, displayName, faviconUrl, createdAt, updatedAt,
-    // 更新是整条替换，保留当前记录中未开放编辑的属性。
-    certId: source.certId,
-    domain: source.domain,
     ...Object.fromEntries(fields.map((field) => [
       field.name, source[field.name] ?? field.default,
     ])),
@@ -296,7 +310,7 @@ export function providerFormValues(source: Provider): Provider {
     // 兼容曾把默认邮件模板写入 JWKS、SAML 元数据或存储前缀的记录。
     values.body = '';
   }
-  if (type === 'Auth') {
+  if (type === 'Auth' || source.userInfoMap) {
     values.userInfoMap = { ...source.userInfoMap };
     if (subType === 'OIDC' && values.tokenType !== 'id_token') values.tokenType = 'code';
   }

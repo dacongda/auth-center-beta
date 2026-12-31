@@ -1,5 +1,6 @@
 <script lang="ts" setup>
-import type { Provider, UserInfoMap } from '@/types/models';
+import type { ProviderField } from './provider-data';
+import type { Provider } from '@/types/models';
 
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -9,15 +10,12 @@ import {
   NCard,
   NForm,
   NFormItem,
-  NGrid,
-  NGridItem,
+  NModal,
   NInput,
-  NInputNumber,
   NResult,
   NSelect,
   NSpace,
   NSpin,
-  NSwitch,
   useMessage,
 } from 'naive-ui';
 
@@ -37,9 +35,12 @@ import {
   DefaultEmailTemplate,
   getProviderTypeOptions,
   providerFieldArray,
+  providerFields,
   providerFormValues,
   providerTypes,
 } from './provider-data';
+import ProviderInput from './ProviderInput.vue';
+import { prepareTemplate, parseProviderTemplate } from './provider-template';
 
 /**
  * 身份提供者新增 / 编辑。
@@ -63,14 +64,68 @@ const retry = ref(0);
 const saving = ref(false);
 const sending = ref(false);
 const testDestination = ref('');
-const drafts = new Map<string, Provider>();
+const drafts = new Map<string, { form: Provider; fields: ProviderField[]; template: string }>();
 let snapshot: Provider = initial;
-const hasSavedSecret = computed(() => form.value.type === snapshot.type &&
-  form.value.subType === snapshot.subType && snapshot.hasClientSecret);
+function hasSecret(target: Provider) {
+  return target.type === snapshot.type && target.subType === snapshot.subType && !!snapshot.hasClientSecret;
+}
+const hasSavedSecret = computed(() => hasSecret(form.value));
+const pending = ref<(ReturnType<typeof prepareTemplate> & { filename: string }) | null>(null);
 
-const fieldList = computed(() =>
-  providerFieldArray[form.value.type]?.[form.value.subType] ?? [],
-);
+const fieldList = ref<ProviderField[]>([]);
+const fileInput = ref<HTMLInputElement>();
+const templateName = ref('');
+
+function fieldLabel(field: ProviderField) {
+  return field.label ?? (field.labelKey ? t(field.labelKey) : field.name);
+}
+
+function resetFields() {
+  fieldList.value = providerFields(form.value);
+  templateName.value = '';
+  formKey.value++;
+}
+
+async function importTemplate(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const target = form.value;
+  try {
+    if (!/\.json$/i.test(file.name) || file.size > 256 * 1024) throw new Error();
+    const template = parseProviderTemplate(await file.text());
+    if (form.value !== target || saving.value) return;
+    const { type, subType } = template;
+    const source = target.type === type && target.subType === subType
+      ? target : drafts.get(`${type}:${subType}`)?.form;
+    const { id, name, displayName, faviconUrl, createdAt, updatedAt } = target;
+    const draft = providerFormValues({ ...source, type, subType, id, name, displayName, faviconUrl, createdAt, updatedAt });
+    pending.value = { ...prepareTemplate(draft, providerFields(draft), template), filename: file.name };
+  } catch {
+    message.error(t('providers.form.invalidTemplate'));
+  }
+}
+
+function confirmTemplate() {
+  const draft = pending.value;
+  if (!draft || saving.value || loadState.value !== 'ready') return;
+  if (!validateFields(draft.form, draft.fields)) return;
+  selectProvider(draft.form.type, draft.form.subType);
+  form.value = { ...draft.form, ...draft.fixed };
+  // 主表单沿用内置标签、控件和顺序，只补充原来没有的字段。
+  const fields = providerFields(form.value).map(field => ({ ...field }));
+  for (const question of draft.fields) {
+    const existing = fields.find(field => field.name === question.name);
+    if (existing?.labelKey) existing.required = question.required;
+    else if (existing) Object.assign(existing, question);
+    else if (!['name', 'displayName', 'faviconUrl'].includes(question.name)) fields.push(question);
+  }
+  fieldList.value = fields;
+  templateName.value = draft.filename;
+  pending.value = null;
+  formKey.value++;
+}
 
 // 后台用同一个 port 字段保存验证码长度和 SMTP 端口。
 const portMax = computed(() => form.value.type === 'Captcha' ? 10 : 65535);
@@ -84,16 +139,6 @@ const portError = computed(() => {
 
 /** 类型下拉选项含译文，随语言切换重算 */
 const providerTypeOptions = computed(() => getProviderTypeOptions(t));
-
-const userInfoMap = computed<UserInfoMap>(() => form.value.userInfoMap ?? {});
-
-/** backend 允许 null，NSwitch 只接受 boolean */
-const enableSSL = computed({
-  get: () => Boolean(form.value.enableSSL),
-  set: (value: boolean) => {
-    form.value.enableSSL = value;
-  },
-});
 
 watch([providerId, retry], async ([id], _previous, onCleanup) => {
   let stale = false;
@@ -115,11 +160,12 @@ watch([providerId, retry], async ([id], _previous, onCleanup) => {
 }, { immediate: true });
 
 function onReset() {
+  pending.value = null;
   drafts.clear();
   testDestination.value = '';
   form.value = providerFormValues(snapshot);
   // 同时重建输入控件，后端省略的空字段不能保留上次输入。
-  formKey.value++;
+  resetFields();
 }
 
 /** 仅名称等公共信息跨类型沿用；切回原子类型时恢复它自己的配置。 */
@@ -128,13 +174,21 @@ function selectProvider(type: string, subType?: string) {
   if (current.type === type && (!subType || current.subType === subType)) return;
   subType ??= providerTypes[type]?.[0];
   if (!subType) return;
-  drafts.set(`${current.type}:${current.subType}`, current);
+  drafts.set(`${current.type}:${current.subType}`, {
+    form: current, fields: fieldList.value, template: templateName.value,
+  });
+  const draft = drafts.get(`${type}:${subType}`);
   const { id, name, displayName, faviconUrl, createdAt, updatedAt } = current;
   form.value = providerFormValues({
-    ...drafts.get(`${type}:${subType}`),
+    ...draft?.form,
     type, subType, id, name, displayName, faviconUrl, createdAt, updatedAt,
   });
   testDestination.value = '';
+  if (draft) {
+    fieldList.value = draft.fields;
+    templateName.value = draft.template;
+    formKey.value++;
+  } else resetFields();
 }
 
 function getPayload() {
@@ -147,7 +201,22 @@ function getPayload() {
     message.warning(portError.value);
     return;
   }
+  if (!validateFields(form.value, fieldList.value)) return;
   return { ...providerFormValues(form.value) };
+}
+
+function validateFields(target: Provider, fields: ProviderField[]) {
+  for (const field of fields) {
+    const value = target[field.name];
+    if (field.name === 'clientSecret' && hasSecret(target)) continue;
+    const empty = typeof value === 'object' && value
+      ? !Object.values(value).some(v => v?.trim()) : !String(value ?? '').trim();
+    if (field.required && empty) {
+      message.warning(`${fieldLabel(field)}: ${t('validation.required')}`);
+      return false;
+    }
+  }
+  return true;
 }
 
 async function onSubmit() {
@@ -189,11 +258,11 @@ const captchaDraft = computed(() =>
 function testCaptcha() {
   const provider = captchaDraft.value;
   if (!provider || sending.value || !getPayload()) return;
-  const missing = fieldList.value.find(({ name }) =>
+  const missing = providerFieldArray.Captcha[provider.subType]?.find(({ name }) =>
     !(name === 'clientSecret' && hasSavedSecret.value) && !String(provider[name] ?? '').trim(),
   );
   if (missing) {
-    message.warning(`${t(missing.labelKey)}: ${t('validation.required')}`);
+    message.warning(`${fieldLabel(missing)}: ${t('validation.required')}`);
     return;
   }
   captcha.value?.showPopupCaptcha(async ({ captchaId, code }) => {
@@ -230,7 +299,11 @@ async function testSend() {
   }
 }
 
-/** 邮件模板预览：放进 sandbox iframe，脚本被完全禁止，无需额外净化库 */
+function resetEmailBody(name: ProviderField['name']) {
+  if (name === 'body' || name === 'linkBody') form.value[name] = DefaultEmailTemplate[name];
+}
+
+/** 邮件模板预览：放进 sandbox iframe，脚本被完全禁止。 */
 function previewHtml(body?: null | string): string {
   return (body ?? '')
     .replaceAll('%code%', '123456')
@@ -277,6 +350,18 @@ async function fetchMetadata() {
         </template>
       </NResult>
       <NForm v-else :key="formKey" label-placement="left" label-width="150">
+        <NFormItem :label="t('providers.form.template')">
+          <NSpace align="center">
+            <input ref="fileInput" hidden type="file" accept=".json,application/json" @change="importTemplate" />
+            <NButton secondary type="primary" :disabled="saving" @click="fileInput?.click()">
+              {{ t('providers.form.importTemplate') }}
+            </NButton>
+            <NButton tag="a" href="/provider-template.json?v=2" download="provider-template.json" text type="primary">
+              {{ t('providers.form.templateExample') }}
+            </NButton>
+            <span v-if="templateName">{{ templateName }}</span>
+          </NSpace>
+        </NFormItem>
         <NFormItem :label="t('providers.form.name')">
           <NInput v-model:value="form.name" />
         </NFormItem>
@@ -310,216 +395,32 @@ async function fetchMetadata() {
         </NFormItem>
 
         <template v-for="field in fieldList" :key="`${form.type}:${form.subType}:${field.name}`">
-          <!-- accessKeyId -->
-          <NFormItem v-if="field.name === 'clientId'" :label="t(field.labelKey)">
-            <NInput v-model:value="form.clientId" />
-          </NFormItem>
-
-          <!-- accessKeySecret -->
-          <NFormItem v-if="field.name === 'clientSecret'" :label="t(field.labelKey)">
-            <NInput
-              v-model:value="form.clientSecret"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="hasSavedSecret ? t('providers.form.keepSecret') : undefined"
-            />
-          </NFormItem>
-
-          <!-- discovery / metadata / smtp server -->
-          <NFormItem v-if="field.name === 'configureUrl'" :label="t(field.labelKey)">
-            <NSpace class="w-full" :wrap="false">
-              <NInput v-model:value="form.configureUrl" />
-              <NButton
-                v-if="form.subType === 'SAML'"
-                secondary
-                type="primary"
-                @click="fetchMetadata"
-              >
-                {{ t('providers.form.fetchMetadata') }}
-              </NButton>
-              <NButton
-                v-if="form.subType === 'OIDC'"
-                secondary
-                type="primary"
-                @click="fetchMetadata"
-              >
-                {{ t('providers.form.fetchConfig') }}
-              </NButton>
-            </NSpace>
-          </NFormItem>
-
-          <!-- auth endpoint -->
-          <NFormItem v-if="field.name === 'authEndpoint'" :label="t(field.labelKey)">
-            <NSelect
-              v-if="form.subType === 'S3'"
-              v-model:value="form.authEndpoint"
-              :options="[
-                { label: 'Path', value: 'Path' },
-                { label: 'Virtual-Host', value: 'Virtual-Host' },
-              ]"
-            />
-            <NInput v-else v-model:value="form.authEndpoint" />
-          </NFormItem>
-
-          <NFormItem v-if="field.name === 'tokenEndpoint'" :label="t(field.labelKey)">
-            <NInput v-model:value="form.tokenEndpoint" />
-          </NFormItem>
-
-          <NFormItem v-if="field.name === 'jwksEndpoint'" :label="t(field.labelKey)">
-            <NInput v-model:value="form.jwksEndpoint" />
-          </NFormItem>
-
-          <NFormItem v-if="field.name === 'tokenType'" :label="t(field.labelKey)">
-            <NSelect
-              v-if="form.subType === 'OIDC'"
-              v-model:value="form.tokenType"
-              :options="[
-                { label: 'id_token', value: 'id_token' },
-                { label: 'code', value: 'code' },
-              ]"
-            />
-            <NInput v-else v-model:value="form.tokenType" />
-          </NFormItem>
-
-          <NFormItem v-if="field.name === 'userInfoEndpoint'" :label="t(field.labelKey)">
-            <NInput v-model:value="form.userInfoEndpoint" />
-          </NFormItem>
-
-          <NFormItem v-if="field.name === 'scopes'" :label="t(field.labelKey)">
-            <NInput v-model:value="form.scopes" />
-          </NFormItem>
-
-          <!-- 用户映射 -->
-          <NFormItem v-if="field.name === 'userInfoMap'" :label="t(field.labelKey)">
-            <NGrid cols="2" :x-gap="12">
-              <NGridItem>
-                <NFormItem label="Id" label-placement="top" :show-feedback="false">
-                  <NInput v-model:value="userInfoMap.id" />
-                </NFormItem>
-              </NGridItem>
-              <NGridItem>
-                <NFormItem label="Name" label-placement="top" :show-feedback="false">
-                  <NInput v-model:value="userInfoMap.name" />
-                </NFormItem>
-              </NGridItem>
-              <NGridItem>
-                <NFormItem
-                  label="PreferredName"
-                  label-placement="top"
-                  :show-feedback="false"
-                >
-                  <NInput v-model:value="userInfoMap.preferredName" />
-                </NFormItem>
-              </NGridItem>
-              <NGridItem>
-                <NFormItem label="Email" label-placement="top" :show-feedback="false">
-                  <NInput v-model:value="userInfoMap.email" />
-                </NFormItem>
-              </NGridItem>
-              <NGridItem>
-                <NFormItem label="Phone" label-placement="top" :show-feedback="false">
-                  <NInput v-model:value="userInfoMap.phone" />
-                </NFormItem>
-              </NGridItem>
-            </NGrid>
-          </NFormItem>
-
           <NFormItem
-            v-if="field.name === 'port'"
-            :label="t(field.labelKey)"
-            :feedback="portError"
-            :validation-status="portError ? 'error' : undefined"
+            :label="fieldLabel(field)"
+            :required="field.required"
+            :feedback="field.name === 'port' ? portError : undefined"
+            :validation-status="field.name === 'port' && portError ? 'error' : undefined"
           >
-            <NInputNumber v-model:value="form.port" :min="1" :max="portMax" :precision="0" />
+            <ProviderInput :form="form" :field="field" :has-saved-secret="hasSavedSecret" @fetch="fetchMetadata" />
           </NFormItem>
 
-          <NFormItem v-if="field.name === 'subject'" :label="t(field.labelKey)">
-            <NInput v-model:value="form.subject" />
-          </NFormItem>
-
-          <!-- 邮件模板：正文/链接内容 + 预览 -->
-          <template v-if="form.type === 'Email' && field.name === 'body'">
+          <template v-if="form.type === 'Email' && (field.name === 'body' || field.name === 'linkBody')">
             <NFormItem label=" ">
-              <NButton
-                secondary
-                type="primary"
-                @click="form.body = DefaultEmailTemplate.body"
-              >
+              <NButton secondary type="primary" @click="resetEmailBody(field.name)">
                 {{ t('providers.form.resetDefault') }}
               </NButton>
             </NFormItem>
-            <NFormItem :label="t(field.labelKey)">
-              <NInput v-model:value="form.body" :rows="10" type="textarea" />
-            </NFormItem>
-            <NFormItem
-              :label="t('providers.form.previewTitle', { name: t(field.labelKey) })"
-            >
+            <NFormItem :label="t('providers.form.previewTitle', { name: fieldLabel(field) })">
               <NCard>
                 <iframe
                   class="preview-frame"
                   sandbox=""
-                  :srcdoc="previewHtml(form.body)"
+                  :srcdoc="previewHtml(form[field.name])"
                   :title="t('providers.form.emailPreview')"
                 />
               </NCard>
             </NFormItem>
           </template>
-
-          <template v-if="form.type === 'Email' && field.name === 'linkBody'">
-            <NFormItem label=" ">
-              <NButton
-                secondary
-                type="primary"
-                @click="form.linkBody = DefaultEmailTemplate.linkBody"
-              >
-                {{ t('providers.form.resetDefault') }}
-              </NButton>
-            </NFormItem>
-            <NFormItem :label="t(field.labelKey)">
-              <NInput v-model:value="form.linkBody" :rows="10" type="textarea" />
-            </NFormItem>
-            <NFormItem
-              :label="t('providers.form.previewTitle', { name: t(field.labelKey) })"
-            >
-              <NCard>
-                <iframe
-                  class="preview-frame"
-                  sandbox=""
-                  :srcdoc="previewHtml(form.linkBody)"
-                  :title="t('providers.form.emailPreview')"
-                />
-              </NCard>
-            </NFormItem>
-          </template>
-
-          <!-- 非邮件类型的 body（如 SAML 元数据、jwks、路径前缀） -->
-          <NFormItem
-            v-if="form.type !== 'Email' && field.name === 'body'"
-            :label="t(field.labelKey)"
-          >
-            <NInput
-              v-model:value="form.body"
-              :placeholder="field.placeholderKey ? t(field.placeholderKey) : undefined"
-              :type="field.type === 'textarea' ? 'textarea' : 'text'"
-              :rows="field.type === 'textarea' ? 8 : undefined"
-            />
-          </NFormItem>
-
-          <NFormItem v-if="field.name === 'regionId'" :label="t(field.labelKey)">
-            <NInput v-model:value="form.regionId" />
-          </NFormItem>
-
-          <NFormItem v-if="field.name === 'sceneId'" :label="t(field.labelKey)">
-            <NInput v-model:value="form.sceneId" />
-          </NFormItem>
-
-          <NFormItem v-if="field.name === 'domain'" :label="t(field.labelKey)">
-            <NInput v-model:value="form.domain" />
-          </NFormItem>
-
-          <NFormItem v-if="field.name === 'enableSSL'" :label="t(field.labelKey)">
-            <NSwitch v-model:value="enableSSL" />
-          </NFormItem>
         </template>
 
         <NFormItem v-if="captchaDraft" :label="t('auth.captcha')">
@@ -551,10 +452,41 @@ async function fetchMetadata() {
         </div>
       </NForm>
     </NCard>
+    <NModal
+      v-if="pending"
+      show
+      preset="card"
+      style="width: min(540px, 94vw)"
+      :title="t('providers.form.templateTitle')"
+      :mask-closable="false"
+      @update:show="pending = null"
+    >
+      <div class="template-content">
+        <strong>{{ pending.filename }} · {{ pending.form.type }} / {{ pending.form.subType }}</strong>
+        <p>{{ t('providers.form.templateHint') }}</p>
+        <NForm label-placement="top" @submit.prevent="confirmTemplate">
+          <NFormItem v-for="field in pending.fields" :key="field.name" :label="fieldLabel(field)" :required="field.required">
+            <ProviderInput :form="pending.form" :field="field" :has-saved-secret="hasSecret(pending.form)" prompt />
+          </NFormItem>
+        </NForm>
+      </div>
+      <template #footer>
+        <NSpace justify="end">
+          <NButton @click="pending = null">{{ t('common.cancel') }}</NButton>
+          <NButton type="primary" @click="confirmTemplate">{{ t('providers.form.templateApply') }}</NButton>
+        </NSpace>
+      </template>
+    </NModal>
   </AppPage>
 </template>
 
 <style lang="scss" scoped>
+.template-content {
+  max-height: 65vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
 .preview-frame {
   width: 100%;
   height: 360px;

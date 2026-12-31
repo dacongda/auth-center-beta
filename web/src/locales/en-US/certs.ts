@@ -57,6 +57,13 @@ const enUS: typeof zhCN = {
     form: {
       addSuccess: 'Provider added',
       addTitle: 'Add provider',
+      template: 'Template',
+      importTemplate: 'Import JSON template',
+      templateExample: 'Download example',
+      templateTitle: 'Fill in template',
+      templateApply: 'Apply to form',
+      templateHint: 'Review the settings in the editor before submitting.',
+      invalidTemplate: 'Check the JSON format, provider type and field definitions. The file must be 256 KB or smaller.',
       destinationPlaceholder: 'Enter the recipient',
       displayName: 'Display name',
       editTitle: 'Edit provider',

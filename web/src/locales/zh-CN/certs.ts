@@ -55,6 +55,13 @@ export default {
     form: {
       addSuccess: '提供商添加成功',
       addTitle: '添加提供商',
+      template: '配置模板',
+      importTemplate: '导入 JSON 模板',
+      templateExample: '下载示例模板',
+      templateTitle: '填写模板信息',
+      templateApply: '确认填入',
+      templateHint: '确认后仅填入编辑页，核对配置后再提交。',
+      invalidTemplate: '无法导入，请检查 JSON 格式、提供商类型和字段定义（文件不超过 256 KB）',
       destinationPlaceholder: '请输入接收者',
       displayName: '显示名称',
       editTitle: '编辑提供商',
