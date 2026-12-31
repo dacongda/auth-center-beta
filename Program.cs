@@ -42,7 +42,7 @@ builder.Services.AddAuthorization(options =>
         .RequireAuthenticatedUser().RequireRole(ManagementScope.PlatformRole)));
 builder.Services.AddCors();
 builder.Services.AddScoped<ICorsPolicyProvider, OidcCorsPolicyProvider>();
-builder.Services.AddControllers().ConfigureApiBehaviorOptions(options =>
+builder.Services.AddControllers(options => options.Filters.Add<OperationAuditFilter>()).ConfigureApiBehaviorOptions(options =>
 {
     options.InvalidModelStateResponseFactory = context =>
     {
@@ -92,6 +92,8 @@ builder.Services.AddScoped<PaymentOrderService>();
 builder.Services.AddSingleton<PaymentWebhookQueue>();
 builder.Services.AddHostedService<PaymentWebhookDispatcher>();
 builder.Services.AddHostedService<PaymentOrderPollingService>();
+builder.Services.AddSingleton<OperationLogQueue>();
+builder.Services.AddHostedService<OperationLogWriter>();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
@@ -209,6 +211,7 @@ app.UseWhen(context => !PaymentStatelessPath(context.Request.Path), browser =>
     browser.UseMiddleware<SessionInitializationMiddleware>();
     browser.UseAuthentication();
 });
+app.UseMiddleware<OperationAuditMiddleware>();
 // 浏览器的 userVerify 按已登录用户限流；支付 Basic 凭证由后续授权策略验证。
 app.UseRateLimiter();
 app.UseAuthorization();

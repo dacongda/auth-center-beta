@@ -32,6 +32,7 @@ namespace AuthCenter.Data
         public DbSet<WebAuthnCredential> WebAuthnCredential { get; set; } = default!;
         public DbSet<UserThirdpartInfo> UserThirdpartInfos { get; set; } = default!;
         public DbSet<UserSession> UserSessions { get; set; } = default!;
+        public DbSet<OperationLog> OperationLogs { get; set; } = default!;
         public DbSet<UserSshKey> UserSshKeys { get; set; } = default!;
         public DbSet<UploadFile> UploadFiles { get; set; } = default!;
 

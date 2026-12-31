@@ -86,6 +86,7 @@ namespace AuthCenter.Controllers
                 if (curApplication is null || !UserInGroup(dbUser!, group)
                     || (loginUser.Type == "login" && group.DefaultApplicationId != curApplication.Id))
                     return JSONResult.ResponseError("应用或用户所属组织已变更");
+                HttpContext.Features.Get<OperationAudit>()?.Identify(dbUser!);
                 if (!await PrepareLoginRolesAsync(loginUser.Type, curApplication, dbUser!))
                     return JSONResult.ResponseError(RoleDenied);
                 var attemptKey = $"HuiPass:MfaAttempts:{HttpContext.Session.Id}:{loginUser.CaptchaId}";
@@ -203,6 +204,7 @@ namespace AuthCenter.Controllers
             {
                 return JSONResult.ResponseError("无此用户");
             }
+            HttpContext.Features.Get<OperationAudit>()?.Identify(user);
 
             if (user.IsForbidden || (passkeyTicket is not null && !MfaPolicy.IsCurrent(passkeyTicket, user)))
             {
@@ -320,6 +322,7 @@ namespace AuthCenter.Controllers
                     AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(300),
                 });
 
+                HttpContext.Features.Get<OperationAudit>()?.Outcome = "mfaRequired";
                 return JSONResult.ResponseOk(new
                 {
                     RequireMfa = true,
@@ -416,6 +419,7 @@ namespace AuthCenter.Controllers
                 var ticket = new InitialPasswordTicket(user.Id, user.SecurityStamp, HttpContext.Session.Id, group.Id);
                 await _cache.SetStringAsync($"Login:PasswordChange:{id}", JsonSerializer.Serialize(ticket),
                     new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5) });
+                HttpContext.Features.Get<OperationAudit>()?.Outcome = "passwordChangeRequired";
                 return JSONResult.ResponseOk(new { RequirePasswordChange = true, PasswordChangeId = id, group.PasswordMinLength, group.PasswordRequiredCharacters });
             }
             string accessToken = "";
@@ -628,6 +632,7 @@ namespace AuthCenter.Controllers
                 return JSONResult.ResponseError(expired);
             var group = await _authCenterDbContext.PhysicalGroups.AsNoTracking().FirstOrDefaultAsync(g => g.Id == ticket.GroupId && g.ParentId == 0);
             if (group is null || !PasswordPolicy.RequiresChange(user, group)) return JSONResult.ResponseError(expired);
+            HttpContext.Features.Get<OperationAudit>()?.Identify(user);
 
             string passwordHash;
             try { passwordHash = AccountSecurity.HashPassword(request.NewPassword, group.PasswordMinLength, user, group.PasswordRequiredCharacters); }
@@ -712,6 +717,7 @@ namespace AuthCenter.Controllers
             user.Password = BCrypt.Net.BCrypt.HashPassword(registerUser.Password);
             _authCenterDbContext.User.Add(user);
             await _authCenterDbContext.SaveChangesAsync();
+            HttpContext.Features.Get<OperationAudit>()?.Identify(user, group.Id);
 
             return JSONResult.ResponseOk();
         }
@@ -912,6 +918,8 @@ namespace AuthCenter.Controllers
             if (purpose == "Mfa" && !await ApplicationRolePolicy.MatchesRulesAsync(_authCenterDbContext, app, currentUser!))
                 return JSONResult.ResponseError(RoleDenied);
             if (purpose == "Register") currentUser = null;
+            if (currentUser is not null && HttpContext.Features.Get<OperationAudit>() is { UserId: null } audit)
+                audit.Identify(currentUser);
             var captchaError = VerifyCaptchaCode(app, request.CaptchaId, request.CaptchaCode, true);
             if (captchaError != "") return JSONResult.ResponseError(captchaError);
             var providerItem = app.ProviderItems.FirstOrDefault(p => VerificationCodeService.NormalizeType(p.Type ?? "") == type);
@@ -968,6 +976,7 @@ namespace AuthCenter.Controllers
             var root = await _authCenterDbContext.PhysicalGroups.Where(g => g.Id == rootId && g.ParentId == 0)
                 .Select(g => g.Name).FirstOrDefaultAsync();
             if (root == null) return JSONResult.ResponseError("用户不存在");
+            if (HttpContext.Features.Get<OperationAudit>() is { UserId: null } audit) audit.Identify(user);
 
             var tokenId = Guid.NewGuid().ToString();
             var cert = app.Cert!;
@@ -1042,6 +1051,7 @@ namespace AuthCenter.Controllers
                     || ApplicationRolePolicy.IsVirtualMember(app, user!))
                 || token.Claims.FirstOrDefault(c => c.Type == "security_stamp")?.Value != user!.SecurityStamp)
                 return JSONResult.ResponseError("链接已失效");
+            HttpContext.Features.Get<OperationAudit>()?.Identify(user!);
             var policy = await PasswordPolicy.SettingsAsync(_authCenterDbContext, user!.GroupId);
             string passwordHash;
             try { passwordHash = AccountSecurity.HashPassword(request.Password, policy.MinimumLength, user, policy.RequiredCharacters); }
@@ -1122,6 +1132,7 @@ namespace AuthCenter.Controllers
                 return JSONResult.ResponseError("删除失败");
             }
 
+            HttpContext.Features.Get<OperationAudit>()?.TargetId = userSession.UserId;
             _authCenterDbContext.UserSessions.Remove(userSession);
 
             if (userSession.LoginType == "login")

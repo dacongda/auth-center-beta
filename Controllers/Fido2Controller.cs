@@ -261,9 +261,11 @@ namespace AuthCenter.Controllers
                 return JSONResult.ResponseError("无此证书");
             }
 
-            var user = await _authCenterDbContext.User.AsNoTracking().FirstOrDefaultAsync(u => u.Id == cred.UserId && !u.IsForbidden, cancellationToken);
+            var user = await _authCenterDbContext.User.AsNoTracking().Include(u => u.Group)
+                .FirstOrDefaultAsync(u => u.Id == cred.UserId && !u.IsForbidden, cancellationToken);
             if (user is null || (state.UserId.Length > 0 && (state.UserId != user.Id || state.SecurityStamp != user.SecurityStamp)))
                 return JSONResult.ResponseError("用户或凭证不可用");
+            HttpContext.Features.Get<OperationAudit>()?.Identify(user);
             VerifyAssertionResult res;
             try
             {

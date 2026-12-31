@@ -15,6 +15,31 @@ namespace AuthCenter.Controllers
     {
         private readonly AuthCenterDbContext _authCenterDbContext = authCenterDbContext;
 
+        [HttpGet("getOperationLogList", Name = "GetOperationLogList")]
+        [Authorize(Roles = "admin")]
+        public async Task<JSONResult> GetOperationLogList(int page, int pageSize, string? userId = null)
+        {
+            if (page < 1 || pageSize is < 1 or > 200 || (long)(page - 1) * pageSize > int.MaxValue)
+                return JSONResult.ResponseError("分页参数无效");
+            var scope = ManagementScope.Current(HttpContext);
+            if (!scope.IsAdmin) return JSONResult.ResponseError("无权查看审计日志");
+
+            var logs = _authCenterDbContext.OperationLogs.AsNoTracking();
+            if (!scope.IsPlatform)
+            {
+                // A transfer or a reused account ID must not expose the previous organization’s history.
+                var memberIds = scope.Users(_authCenterDbContext).Select(u => u.Id);
+                logs = logs.Where(l => l.OrganizationId == scope.ManagementGroupId && l.UserId != null && memberIds.Contains(l.UserId));
+            }
+            if (!string.IsNullOrWhiteSpace(userId)) logs = logs.Where(l => l.UserId == userId);
+            var count = await logs.CountAsync(HttpContext.RequestAborted);
+            var rows = await logs.OrderByDescending(l => l.OccurredAt).ThenByDescending(l => l.Id)
+                .Skip((page - 1) * pageSize).Take(pageSize)
+                .Select(l => new { l.Id, l.OccurredAt, l.UserId, l.Operation, l.TargetId, l.Method,
+                    l.IpAddress, l.Outcome, l.StatusCode, l.TraceId }).ToListAsync(HttpContext.RequestAborted);
+            return JSONResult.ResponseList(rows, count);
+        }
+
         [HttpGet("getUserSessionList", Name = "GetUserSessionList")]
         [Authorize(Roles = "admin")]
         public async Task<JSONResult> GetUserSessionList(int page, int pageSize)

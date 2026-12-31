@@ -159,6 +159,26 @@ namespace AuthCenter.Migrations
                     b.ToTable("feature_changes", (string)null);
                 });
 
+            modelBuilder.Entity("AuthCenter.Models.OperationLog", b =>
+                {
+                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid").HasColumnName("id");
+                    b.Property<DateTime>("OccurredAt").HasColumnType("timestamp with time zone").HasColumnName("occurred_at");
+                    b.Property<string>("UserId").HasColumnType("text").HasColumnName("user_id");
+                    b.Property<int?>("OrganizationId").HasColumnType("integer").HasColumnName("organization_id");
+                    b.Property<string>("Operation").IsRequired().HasColumnType("text").HasColumnName("operation");
+                    b.Property<string>("TargetId").HasColumnType("text").HasColumnName("target_id");
+                    b.Property<string>("Method").IsRequired().HasColumnType("text").HasColumnName("method");
+                    b.Property<string>("IpAddress").HasColumnType("text").HasColumnName("ip_address");
+                    b.Property<string>("Outcome").IsRequired().HasColumnType("text").HasColumnName("outcome");
+                    b.Property<int>("StatusCode").HasColumnType("integer").HasColumnName("status_code");
+                    b.Property<string>("TraceId").IsRequired().HasColumnType("text").HasColumnName("trace_id");
+                    b.HasKey("Id").HasName("pk_operation_logs");
+                    b.HasIndex("OccurredAt", "Id").HasDatabaseName("ix_operation_logs_occurred_at_id");
+                    b.HasIndex("UserId", "OccurredAt", "Id").HasDatabaseName("ix_operation_logs_user_id_occurred_at_id");
+                    b.HasIndex("OrganizationId", "OccurredAt", "Id").HasDatabaseName("ix_operation_logs_organization_id_occurred_at_id");
+                    b.ToTable("operation_logs", (string)null);
+                });
+
             modelBuilder.Entity("AuthCenter.Models.SystemSetting", b =>
                 {
                     b.Property<int>("Id").ValueGeneratedNever().HasColumnType("integer").HasColumnName("id");

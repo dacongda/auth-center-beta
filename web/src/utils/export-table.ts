@@ -9,6 +9,7 @@ const exportKeys = new Set([
   'index', 'parentId', 'topId', 'parentChain',
   'email', 'phone', 'groupName', 'virtualGroupNames', 'isAdmin',
   'userId', 'loginType', 'loginMethod', 'loginApplication', 'loginIp', 'loginVia',
+  'occurredAt', 'operation', 'targetId', 'outcome', 'ipAddress', 'method', 'statusCode', 'traceId',
 ]);
 
 export function canExportColumn<T>(

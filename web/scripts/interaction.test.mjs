@@ -1356,6 +1356,36 @@ test('Organization audits are read-only; admins can still revoke their own sessi
   assert.equal(body.sessionId, api['auditlogging/getmysessionlist'][0].sessionId);
 });
 
+test('Operation logs show business outcomes, filter by account, and export only known columns', async t => {
+  const { api, login, page, calls, button } = await fixture(t);
+  organization(api);
+  const key = 'auditlogging/getoperationloglist';
+  const row = { id: '1', occurredAt: '2026-12-29T01:02:03Z', userId: 'member', operation: 'User.Delete',
+    targetId: 'target-account', method: 'DELETE', ipAddress: '192.0.2.8', outcome: 'failure', statusCode: 200,
+    traceId: 'trace-1', loginToken: 'not-exported' };
+  api[key] = url => url.searchParams.get('userId') === 'member' ? { items: [row], total: 1 } : {
+    items: [row, { ...row, id: '2', operation: 'Auth.Login', outcome: 'mfaRequired', targetId: null, userId: 'other' }], total: 2,
+  };
+  await login('/workspace');
+  const sidebar = page.locator('.app-sidebar');
+  await sidebar.getByText('审计日志', { exact: true }).click();
+  await sidebar.getByText('操作日志', { exact: true }).click();
+  const table = page.locator('.app-table');
+  await table.getByText('待二次验证', { exact: true }).waitFor();
+  await table.getByText('删除用户', { exact: true }).waitFor();
+  await table.getByText('失败', { exact: true }).waitFor();
+  await page.getByPlaceholder('按账号 ID 精确查询').fill('member');
+  await page.getByPlaceholder('按账号 ID 精确查询').press('Enter');
+  await table.getByText('other', { exact: true }).waitFor({ state: 'detached' });
+  const params = calls.filter(c => c.key === key).at(-1).url.searchParams;
+  assert.equal(params.get('userId'), 'member');
+  assert.equal(params.get('page'), '1');
+  const [file] = await Promise.all([page.waitForEvent('download'), button('导出当前页 CSV').click()]);
+  const csv = await readFile(await file.path(), 'utf8');
+  assert.match(csv, /target-account/);
+  assert.doesNotMatch(csv, /not-exported|other/);
+});
+
 test('Platform admins can revoke another user’s session from the audit table', async t => {
   const { api, login, page, button, capture } = await fixture(t);
   const row = { userId: 'member', sessionId: 'platform-target', loginIp: '192.0.2.7' };
@@ -1564,14 +1594,14 @@ test('Non-root users cannot gain management access via profile flags or business
   assert.deepEqual(await page.locator('.n-form .n-tag__content').allTextContents(), ['personal', 'reports']);
   await go('/workspace');
   assert.doesNotMatch(await page.locator('.wk__links').innerText(), /用户列表|应用列表|审计日志/);
-  for (const path of ['/management/user', '/management/group', '/auth-safe/add-application', '/auditing-logging/logging']) {
+  for (const path of ['/management/user', '/management/group', '/auth-safe/add-application', '/auditing-logging/logging', '/auditing-logging/operations']) {
     await go(path);
     assert.equal(new URL(page.url()).pathname, '/403');
   }
   api['user/info'].roles = ['admin']; // without a valid scope, fail closed
   await go('/management/user');
   assert.equal(new URL(page.url()).pathname, '/403');
-  assert.ok(!calls.some(c => ['user/list', 'application/options', 'auditlogging/getusersessionlist'].includes(c.key)));
+  assert.ok(!calls.some(c => ['user/list', 'application/options', 'auditlogging/getusersessionlist', 'auditlogging/getoperationloglist'].includes(c.key)));
 });
 
 test('Platform admins cannot enter reserved names as personal or default business roles', async t => {

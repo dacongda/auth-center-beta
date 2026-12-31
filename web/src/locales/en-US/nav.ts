@@ -29,6 +29,7 @@ export default {
     groups: 'Groups',
     management: 'Management',
     mfaEnable: 'Enable MFA',
+    operations: 'Operation logs',
     passkeyAdd: 'Add passkey',
     payment: 'Payment center',
     providerAdd: 'Add provider',

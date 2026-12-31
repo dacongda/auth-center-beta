@@ -3,6 +3,23 @@ import type { UserSession } from '@/types/models';
 
 import { http } from './client';
 
+export interface OperationLog {
+  id: string;
+  ipAddress?: string;
+  method: string;
+  occurredAt: string;
+  operation: string;
+  outcome: 'failure' | 'mfaRequired' | 'passwordChangeRequired' | 'success';
+  statusCode: number;
+  targetId?: string;
+  traceId: string;
+  userId?: string;
+}
+
+export function getOperationLogListApi(params: PageQuery & { userId?: string }) {
+  return http.get<PageResult<OperationLog>>('/auditLogging/getOperationLogList', { params });
+}
+
 /** 组织审计行只有不可用于登录的 id；平台管理员才有 sessionId。 */
 export type AuditSession = UserSession | (Omit<UserSession, 'sessionId'> & { id: string; sessionId?: never });
 

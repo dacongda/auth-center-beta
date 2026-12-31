@@ -29,6 +29,7 @@ export default {
     groups: '群组列表',
     management: '管理',
     mfaEnable: '启用 MFA',
+    operations: '操作日志',
     passkeyAdd: '添加通行密钥',
     payment: '支付中心',
     providerAdd: '添加提供商',

@@ -19,6 +19,12 @@ const auditingLoggingRoutes: RouteRecordRaw[] = [
         name: 'Loggings',
         path: '/auditing-logging/logging',
       },
+      {
+        component: () => import('@/views/auditing-logging/operation-log.vue'),
+        meta: { icon: 'audit', title: 'menu.operations' },
+        name: 'OperationLogs',
+        path: '/auditing-logging/operations',
+      },
     ],
   },
 ];
